@@ -1,0 +1,524 @@
+import 'dart:io';
+import 'package:path_provider/path_provider.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart' as sqflite_native;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'python_bridge.dart';
+
+/// Mobile fallback: executes all operations in Dart using sqflite.
+/// Mirrors the Python handler logic for mobile platforms.
+class DartBridge implements PythonBridge {
+  Database? _db;
+
+  Future<Database> _getDb() async {
+    if (_db != null) return _db!;
+
+    final String dbPath;
+    final DatabaseFactory factory;
+
+    if (Platform.isAndroid || Platform.isIOS) {
+      // Use the native sqflite factory on mobile — FFI factory causes hangs
+      factory = sqflite_native.databaseFactory;
+      final dbsDir = await sqflite_native.getDatabasesPath();
+      dbPath = p.join(dbsDir, 'mytracker.db');
+    } else {
+      sqfliteFfiInit();
+      factory = databaseFactoryFfi;
+      final dir = await getApplicationDocumentsDirectory();
+      dbPath = p.join(dir.path, 'mytracker.db');
+    }
+
+    _db = await factory.openDatabase(
+      dbPath,
+      options: OpenDatabaseOptions(
+        version: 1,
+        onCreate: _createSchema,
+        onOpen: (db) async {
+          // journal_mode=WAL returns a result row — use rawQuery on Android.
+          // WAL is only needed on desktop (concurrent Python process); on mobile
+          // we set it for consistency but don't require it.
+          await db.rawQuery('PRAGMA journal_mode=WAL');
+          await db.execute('PRAGMA foreign_keys=ON');
+        },
+      ),
+    );
+    return _db!;
+  }
+
+  Future<void> _createSchema(Database db, int version) async {
+    // Mirror of python_backend/db/schema.py DDL
+    const ddl = [
+      '''CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)''',
+      '''CREATE TABLE IF NOT EXISTS journal_entries (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, entry_date TEXT NOT NULL UNIQUE,
+          day_of_week TEXT, wake_time TEXT, sleep_time TEXT,
+          energy_level INTEGER, mental_state TEXT, wins TEXT, improvement TEXT,
+          tomorrow_plan TEXT, blockers TEXT, phd_hours_est REAL,
+          startup_hours_est REAL, other_hours_est REAL, capture_notes TEXT,
+          eod_phd_status TEXT, eod_startup_status TEXT, eod_filled INTEGER DEFAULT 0,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)''',
+      '''CREATE TABLE IF NOT EXISTS hourly_blocks (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, journal_date TEXT NOT NULL,
+          hour INTEGER NOT NULL, plan_text TEXT, actual_text TEXT,
+          UNIQUE(journal_date, hour))''',
+      '''CREATE TABLE IF NOT EXISTS todo_items (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, journal_date TEXT NOT NULL,
+          priority TEXT NOT NULL, text TEXT NOT NULL,
+          is_done INTEGER DEFAULT 0, sort_order INTEGER DEFAULT 0)''',
+      '''CREATE TABLE IF NOT EXISTS habit_definitions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE,
+          label TEXT NOT NULL, is_active INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)''',
+      '''CREATE TABLE IF NOT EXISTS habit_completions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, habit_key TEXT NOT NULL,
+          completion_date TEXT NOT NULL, is_done INTEGER NOT NULL DEFAULT 0,
+          UNIQUE(habit_key, completion_date))''',
+      '''CREATE TABLE IF NOT EXISTS reminders (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, message TEXT,
+          interval_hours REAL NOT NULL, is_enabled INTEGER DEFAULT 1,
+          start_time TEXT, end_time TEXT, last_triggered INTEGER,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)''',
+      '''CREATE TABLE IF NOT EXISTS study_topics (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+          description TEXT, started_date TEXT NOT NULL, is_active INTEGER DEFAULT 1,
+          custom_intervals TEXT, created_at INTEGER NOT NULL)''',
+      '''CREATE TABLE IF NOT EXISTS topic_reviews (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, topic_id INTEGER NOT NULL,
+          scheduled_date TEXT NOT NULL, review_stage INTEGER NOT NULL,
+          status TEXT DEFAULT 'pending', completed_at INTEGER, notes TEXT)''',
+      '''CREATE TABLE IF NOT EXISTS time_entries (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, task_name TEXT NOT NULL,
+          category TEXT, start_time INTEGER NOT NULL, end_time INTEGER,
+          duration_ms INTEGER DEFAULT 0, notes TEXT, is_manual INTEGER DEFAULT 0,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)''',
+      '''CREATE TABLE IF NOT EXISTS app_settings (
+          key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)''',
+    ];
+
+    for (final sql in ddl) {
+      await db.execute(sql);
+    }
+
+    // Seed habits
+    const habits = [
+      {'key': 'exercise', 'label': 'Exercise/Yoga', 'sort_order': 0},
+      {'key': 'meditation', 'label': 'Meditation', 'sort_order': 1},
+      {'key': 'reading', 'label': 'Reading (Books)', 'sort_order': 2},
+      {'key': 'learning', 'label': 'Learning (Additional)', 'sort_order': 3},
+      {'key': 'ignite_rd', 'label': 'IgniteRD', 'sort_order': 4},
+      {'key': 'sleep_8hr', 'label': '8hr Sleep', 'sort_order': 5},
+      {'key': 'no_social_media', 'label': 'No Social Media', 'sort_order': 6},
+    ];
+    for (final h in habits) {
+      await db.insert('habit_definitions', h,
+          conflictAlgorithm: ConflictAlgorithm.ignore);
+    }
+  }
+
+  @override
+  Future<Map<String, dynamic>> invoke({
+    required String command,
+    required Map<String, dynamic> data,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final db = await _getDb();
+    switch (command) {
+      case 'init_db':
+        return {'schema_version': 1};
+      case 'get_habit_definitions':
+        return _getHabitDefs(db);
+      case 'get_habit_completions':
+        return _getHabitCompletions(db, data);
+      case 'toggle_habit':
+        return _toggleHabit(db, data);
+      case 'get_journal_list':
+        return _getJournalList(db, data);
+      case 'get_journal':
+        return _getJournal(db, data);
+      case 'save_journal':
+        return _saveJournal(db, data);
+      case 'list_reminders':
+        return _listReminders(db);
+      case 'save_reminder':
+        return _saveReminder(db, data);
+      case 'delete_reminder':
+        return _deleteReminder(db, data);
+      case 'add_study_topic':
+        return _addStudyTopic(db, data);
+      case 'mark_review':
+        return _markReview(db, data);
+      case 'list_study_topics':
+        return _listStudyTopics(db);
+      case 'get_due_topics':
+        return _getDueTopics(db, data);
+      case 'get_time_entries':
+        return _getTimeEntries(db, data);
+      case 'start_time_entry':
+        return _startTimeEntry(db, data);
+      case 'stop_time_entry':
+        return _stopTimeEntry(db, data);
+      case 'save_manual_entry':
+        return _saveManualEntry(db, data);
+      case 'delete_time_entry':
+        return _deleteTimeEntry(db, data);
+      case 'get_stats':
+        // Stats are read-heavy SQL — return empty on mobile for now
+        return {};
+      case 'export_data':
+        throw UnsupportedError('Export is not supported on mobile yet.');
+      default:
+        throw ArgumentError('Unknown command: $command');
+    }
+  }
+
+  Future<Map<String, dynamic>> _getHabitDefs(Database db) async {
+    final rows = await db.query('habit_definitions',
+        where: 'is_active=1', orderBy: 'sort_order');
+    return {'items': rows};
+  }
+
+  Future<Map<String, dynamic>> _getHabitCompletions(
+      Database db, Map<String, dynamic> data) async {
+    final rows = await db.query('habit_completions',
+        where: 'completion_date=?', whereArgs: [data['date']]);
+    return {for (final r in rows) r['habit_key'] as String: r['is_done'] == 1};
+  }
+
+  Future<Map<String, dynamic>> _toggleHabit(
+      Database db, Map<String, dynamic> data) async {
+    await db.rawInsert('''
+      INSERT INTO habit_completions(habit_key, completion_date, is_done)
+      VALUES (?,?,?)
+      ON CONFLICT(habit_key, completion_date) DO UPDATE SET is_done=excluded.is_done
+    ''', [data['habit_key'], data['date'], data['value'] == true ? 1 : 0]);
+    return {'ok': true};
+  }
+
+  Future<Map<String, dynamic>> _getJournalList(
+      Database db, Map<String, dynamic> data) async {
+    final year = data['year'];
+    final month = data['month'];
+    List<Map<String, dynamic>> rows;
+    if (year != null && month != null) {
+      final pattern =
+          "$year-${month.toString().padLeft(2, '0')}-%";
+      rows = await db.query('journal_entries',
+          columns: ['entry_date', 'eod_filled'],
+          where: 'entry_date LIKE ?',
+          whereArgs: [pattern],
+          orderBy: 'entry_date DESC');
+    } else {
+      rows = await db.query('journal_entries',
+          columns: ['entry_date', 'eod_filled'],
+          orderBy: 'entry_date DESC',
+          limit: 60);
+    }
+    return {
+      'items': rows
+          .map((r) => {'entry_date': r['entry_date'], 'has_eod': r['eod_filled'] == 1})
+          .toList()
+    };
+  }
+
+  Future<Map<String, dynamic>> _getJournal(
+      Database db, Map<String, dynamic> data) async {
+    final rows = await db.query('journal_entries',
+        where: 'entry_date=?', whereArgs: [data['date']]);
+    if (rows.isEmpty) return {};
+    final result = Map<String, dynamic>.from(rows.first);
+    final blocks = await db.query('hourly_blocks',
+        where: 'journal_date=?',
+        whereArgs: [data['date']],
+        orderBy: 'hour');
+    result['hourly_blocks'] = blocks;
+    final todos = await db.query('todo_items',
+        where: 'journal_date=?',
+        whereArgs: [data['date']],
+        orderBy: 'sort_order');
+    result['todo_items'] = todos;
+    final habits = await db.query('habit_completions',
+        where: 'completion_date=?', whereArgs: [data['date']]);
+    result['habit_completions'] = {
+      for (final h in habits) h['habit_key'] as String: h['is_done'] == 1
+    };
+    return result;
+  }
+
+  Future<Map<String, dynamic>> _saveJournal(
+      Database db, Map<String, dynamic> data) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final entryDate = data['entry_date'] as String;
+    final row = Map<String, dynamic>.from(data)
+      ..remove('hourly_blocks')
+      ..remove('todo_items')
+      ..['created_at'] = now
+      ..['updated_at'] = now;
+
+    await db.insert('journal_entries', row,
+        conflictAlgorithm: ConflictAlgorithm.replace);
+
+    for (final block in (data['hourly_blocks'] as List? ?? [])) {
+      await db.rawInsert('''
+        INSERT INTO hourly_blocks(journal_date, hour, plan_text, actual_text)
+        VALUES (?,?,?,?)
+        ON CONFLICT(journal_date, hour) DO UPDATE SET
+          plan_text=excluded.plan_text, actual_text=excluded.actual_text
+      ''', [entryDate, block['hour'], block['plan_text'], block['actual_text']]);
+    }
+
+    await db.delete('todo_items',
+        where: 'journal_date=?', whereArgs: [entryDate]);
+    for (int i = 0; i < (data['todo_items'] as List? ?? []).length; i++) {
+      final item = (data['todo_items'] as List)[i] as Map<String, dynamic>;
+      await db.insert('todo_items', {
+        'journal_date': entryDate,
+        'priority': item['priority'] ?? 'p3',
+        'text': item['text'],
+        'is_done': item['is_done'] == true ? 1 : 0,
+        'sort_order': i,
+      });
+    }
+    return {'entry_date': entryDate};
+  }
+
+  Future<Map<String, dynamic>> _listReminders(Database db) async {
+    final rows =
+        await db.query('reminders', orderBy: 'created_at DESC');
+    return {'items': rows};
+  }
+
+  Future<Map<String, dynamic>> _saveReminder(
+      Database db, Map<String, dynamic> data) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final id = data['id'] as int?;
+    if (id != null) {
+      await db.update(
+          'reminders',
+          {
+            'title': data['title'],
+            'message': data['message'],
+            'interval_hours': data['interval_hours'],
+            'is_enabled': data['is_enabled'] == true ? 1 : 0,
+            'start_time': data['start_time'],
+            'end_time': data['end_time'],
+            'updated_at': now,
+          },
+          where: 'id=?',
+          whereArgs: [id]);
+      return {'id': id};
+    } else {
+      final newId = await db.insert('reminders', {
+        'title': data['title'],
+        'message': data['message'],
+        'interval_hours': data['interval_hours'],
+        'is_enabled': data['is_enabled'] == true ? 1 : 0,
+        'start_time': data['start_time'],
+        'end_time': data['end_time'],
+        'created_at': now,
+        'updated_at': now,
+      });
+      return {'id': newId};
+    }
+  }
+
+  Future<Map<String, dynamic>> _deleteReminder(
+      Database db, Map<String, dynamic> data) async {
+    await db.delete('reminders', where: 'id=?', whereArgs: [data['id']]);
+    return {'ok': true};
+  }
+
+  Future<Map<String, dynamic>> _listStudyTopics(Database db) async {
+    final rows = await db.query('study_topics',
+        where: 'is_active=1', orderBy: 'created_at DESC');
+    return {'items': rows};
+  }
+
+  Future<Map<String, dynamic>> _getDueTopics(
+      Database db, Map<String, dynamic> data) async {
+    final date =
+        data['date'] as String? ?? DateTime.now().toIso8601String().substring(0, 10);
+    final rows = await db.rawQuery('''
+      SELECT tr.id as review_id, tr.topic_id, tr.scheduled_date,
+             tr.review_stage, st.name, st.description
+      FROM topic_reviews tr
+      JOIN study_topics st ON st.id = tr.topic_id
+      WHERE tr.scheduled_date <= ? AND tr.status = 'pending' AND st.is_active = 1
+      ORDER BY tr.scheduled_date
+    ''', [date]);
+    return {'items': rows};
+  }
+
+  Future<Map<String, dynamic>> _getTimeEntries(
+      Database db, Map<String, dynamic> data) async {
+    final rows = await db.query('time_entries',
+        orderBy: 'start_time DESC', limit: 200);
+    return {'items': rows};
+  }
+
+  Future<Map<String, dynamic>> _startTimeEntry(
+      Database db, Map<String, dynamic> data) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final id = await db.insert('time_entries', {
+      'task_name': data['task_name'],
+      'category': data['category'],
+      'start_time': data['start_time'] ?? now,
+      'created_at': now,
+      'updated_at': now,
+    });
+    return {'id': id};
+  }
+
+  Future<Map<String, dynamic>> _stopTimeEntry(
+      Database db, Map<String, dynamic> data) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final end = data['end_time'] as int? ?? now;
+    final rows = await db.query('time_entries',
+        where: 'id=?', whereArgs: [data['id']]);
+    if (rows.isEmpty) throw ArgumentError('Time entry not found');
+    final duration = end - (rows.first['start_time'] as int);
+    await db.update(
+        'time_entries',
+        {'end_time': end, 'duration_ms': duration, 'updated_at': now},
+        where: 'id=?',
+        whereArgs: [data['id']]);
+    return {'duration_ms': duration};
+  }
+
+  Future<Map<String, dynamic>> _saveManualEntry(
+      Database db, Map<String, dynamic> data) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final id = data['id'] as int?;
+    final start = data['start_time'] as int;
+    final end = data['end_time'] as int;
+    final duration = end - start;
+
+    if (id != null) {
+      await db.update(
+          'time_entries',
+          {
+            'task_name': data['task_name'],
+            'category': data['category'],
+            'start_time': start,
+            'end_time': end,
+            'duration_ms': duration,
+            'notes': data['notes'],
+            'updated_at': now,
+          },
+          where: 'id=?',
+          whereArgs: [id]);
+      return {'id': id};
+    }
+    final newId = await db.insert('time_entries', {
+      'task_name': data['task_name'],
+      'category': data['category'],
+      'start_time': start,
+      'end_time': end,
+      'duration_ms': duration,
+      'notes': data['notes'],
+      'is_manual': 1,
+      'created_at': now,
+      'updated_at': now,
+    });
+    return {'id': newId};
+  }
+
+  Future<Map<String, dynamic>> _deleteTimeEntry(
+      Database db, Map<String, dynamic> data) async {
+    await db.delete('time_entries',
+        where: 'id=?', whereArgs: [data['id']]);
+    return {'ok': true};
+  }
+
+  Future<Map<String, dynamic>> _addStudyTopic(
+      Database db, Map<String, dynamic> data) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final today = DateTime.now();
+    final todayStr =
+        '${today.year}-${today.month.toString().padLeft(2, '0')}-${today.day.toString().padLeft(2, '0')}';
+
+    final intervals = (data['custom_intervals'] as List?)
+            ?.map((e) => e as int)
+            .toList() ??
+        [3, 7, 15];
+
+    final topicId = await db.insert('study_topics', {
+      'name': data['name'],
+      'description': data['description'],
+      'started_date': todayStr,
+      'is_active': 1,
+      'custom_intervals': intervals.join(','),
+      'created_at': now,
+    });
+
+    final reviewDates = <String>[];
+    for (int i = 0; i < intervals.length; i++) {
+      final reviewDate = today.add(Duration(days: intervals[i]));
+      final dateStr =
+          '${reviewDate.year}-${reviewDate.month.toString().padLeft(2, '0')}-${reviewDate.day.toString().padLeft(2, '0')}';
+      reviewDates.add(dateStr);
+      await db.insert('topic_reviews', {
+        'topic_id': topicId,
+        'scheduled_date': dateStr,
+        'review_stage': i + 1,
+        'status': 'pending',
+      });
+    }
+
+    return {'id': topicId, 'review_dates': reviewDates};
+  }
+
+  Future<Map<String, dynamic>> _markReview(
+      Database db, Map<String, dynamic> data) async {
+    final reviewId = data['review_id'] as int;
+    final action = data['action'] as String; // 'done' | 'skip_today' | 'skip_all'
+    final now = DateTime.now().millisecondsSinceEpoch;
+
+    switch (action) {
+      case 'done':
+        await db.update(
+          'topic_reviews',
+          {'status': 'done', 'completed_at': now},
+          where: 'id=?',
+          whereArgs: [reviewId],
+        );
+        return {'ok': true};
+
+      case 'skip_today':
+        final rows = await db.query('topic_reviews',
+            where: 'id=?', whereArgs: [reviewId]);
+        if (rows.isEmpty) return {'ok': false};
+        final current = DateTime.parse(rows.first['scheduled_date'] as String);
+        final next = current.add(const Duration(days: 1));
+        final nextStr =
+            '${next.year}-${next.month.toString().padLeft(2, '0')}-${next.day.toString().padLeft(2, '0')}';
+        await db.update(
+          'topic_reviews',
+          {'scheduled_date': nextStr},
+          where: 'id=?',
+          whereArgs: [reviewId],
+        );
+        return {'next_review_date': nextStr};
+
+      case 'skip_all':
+        final rows = await db.query('topic_reviews',
+            where: 'id=?', whereArgs: [reviewId]);
+        if (rows.isEmpty) return {'ok': false};
+        final topicId = rows.first['topic_id'] as int;
+        await db.update(
+          'topic_reviews',
+          {'status': 'skipped_all'},
+          where: 'topic_id=? AND status=?',
+          whereArgs: [topicId, 'pending'],
+        );
+        await db.update(
+          'study_topics',
+          {'is_active': 0},
+          where: 'id=?',
+          whereArgs: [topicId],
+        );
+        return {'ok': true};
+
+      default:
+        throw ArgumentError('Unknown mark_review action: $action');
+    }
+  }
+}

@@ -1,0 +1,327 @@
+import 'package:flutter/material.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:intl/intl.dart';
+import '../../../services/python_bridge/python_bridge.dart';
+import '../providers/study_provider.dart';
+
+class StudyScreen extends ConsumerWidget {
+  const StudyScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Study Tracker'),
+          bottom: const TabBar(tabs: [
+            Tab(icon: Icon(Icons.today_outlined), text: 'Due Today'),
+            Tab(icon: Icon(Icons.list_alt_outlined), text: 'All Topics'),
+          ]),
+        ),
+        floatingActionButton: FloatingActionButton(
+          child: const Icon(Icons.add),
+          onPressed: () => _showAddSheet(context, ref),
+        ),
+        body: const TabBarView(
+          children: [_DueToday(), _AllTopics()],
+        ),
+      ),
+    );
+  }
+
+  void _showAddSheet(BuildContext context, WidgetRef ref) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) =>
+          _AddTopicSheet(onAdded: () => ref.invalidate(studyTopicsProvider)),
+    );
+  }
+}
+
+// ── Due Today ──────────────────────────────────────────────────────────────
+
+class _DueToday extends ConsumerWidget {
+  const _DueToday();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final dueAsync = ref.watch(dueTopicsProvider);
+
+    return dueAsync.when(
+      loading: () => const Center(child: CircularProgressIndicator()),
+      error: (e, _) => Center(child: Text('Error: $e')),
+      data: (items) {
+        if (items.isEmpty) {
+          return const Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.check_circle_outline, size: 64),
+                SizedBox(height: 12),
+                Text('All caught up! No reviews due today.'),
+              ],
+            ),
+          );
+        }
+        return ListView.builder(
+          padding: const EdgeInsets.all(12),
+          itemCount: items.length,
+          itemBuilder: (context, i) =>
+              _ReviewCard(item: items[i], ref: ref),
+        );
+      },
+    );
+  }
+}
+
+class _ReviewCard extends StatelessWidget {
+  final Map<String, dynamic> item;
+  final WidgetRef ref;
+  const _ReviewCard({required this.item, required this.ref});
+
+  @override
+  Widget build(BuildContext context) {
+    final stage = item['review_stage'] as int? ?? 1;
+    final scheduled = item['scheduled_date'] as String? ?? '';
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              CircleAvatar(
+                radius: 16,
+                child: Text('R$stage'),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(item['name'] as String? ?? '',
+                        style: Theme.of(context).textTheme.titleMedium),
+                    if (scheduled.isNotEmpty)
+                      Text('Scheduled: $scheduled',
+                          style: Theme.of(context).textTheme.bodySmall),
+                  ],
+                ),
+              ),
+            ]),
+            if ((item['description'] as String?)?.isNotEmpty ?? false) ...[
+              const SizedBox(height: 8),
+              Text(item['description'] as String,
+                  style: Theme.of(context).textTheme.bodySmall),
+            ],
+            const SizedBox(height: 12),
+            Row(children: [
+              Expanded(
+                child: FilledButton(
+                  onPressed: () => _markReview(context, 'done'),
+                  child: const Text('Done'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => _markReview(context, 'skip_today'),
+                  child: const Text('Skip Today'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              TextButton(
+                onPressed: () => _markReview(context, 'skip_all'),
+                style: TextButton.styleFrom(foregroundColor: Colors.red),
+                child: const Text('Skip All'),
+              ),
+            ]),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _markReview(BuildContext context, String action) async {
+    try {
+      final bridge = await ref.read(pythonBridgeProvider.future);
+      await bridge.invoke(command: 'mark_review', data: {
+        'review_id': item['review_id'],
+        'action': action,
+      });
+      ref.invalidate(dueTopicsProvider);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(_actionLabel(action))),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  String _actionLabel(String action) {
+    switch (action) {
+      case 'done':
+        return 'Marked as reviewed!';
+      case 'skip_today':
+        return 'Skipped for today.';
+      case 'skip_all':
+        return 'Skipped all future reviews.';
+      default:
+        return 'Done';
+    }
+  }
+}
+
+// ── All Topics ─────────────────────────────────────────────────────────────
+
+class _AllTopics extends ConsumerWidget {
+  const _AllTopics();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final topicsAsync = ref.watch(studyTopicsProvider);
+
+    return topicsAsync.when(
+      loading: () => const Center(child: CircularProgressIndicator()),
+      error: (e, _) => Center(child: Text('Error: $e')),
+      data: (topics) {
+        if (topics.isEmpty) {
+          return const Center(child: Text('No topics added yet.'));
+        }
+        return ListView.separated(
+          padding: const EdgeInsets.only(bottom: 80),
+          itemCount: topics.length,
+          separatorBuilder: (_, __) => const Divider(height: 1),
+          itemBuilder: (context, i) {
+            final t = topics[i];
+            final pending = t['pending_reviews'] as int? ?? 0;
+            final started = t['started_date'] as String? ?? '';
+            return ListTile(
+              title: Text(t['name'] as String? ?? ''),
+              subtitle: Text(started.isNotEmpty
+                  ? 'Started ${DateFormat.yMMMd().format(DateTime.parse(started))}'
+                  : ''),
+              trailing: pending > 0
+                  ? Badge(label: Text('$pending'), child: const Icon(Icons.book_outlined))
+                  : const Icon(Icons.check_circle_outline, color: Colors.green),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+// ── Add Topic Sheet ────────────────────────────────────────────────────────
+
+class _AddTopicSheet extends ConsumerStatefulWidget {
+  final VoidCallback onAdded;
+  const _AddTopicSheet({required this.onAdded});
+
+  @override
+  ConsumerState<_AddTopicSheet> createState() => _AddTopicSheetState();
+}
+
+class _AddTopicSheetState extends ConsumerState<_AddTopicSheet> {
+  final _nameCtrl = TextEditingController();
+  final _descCtrl = TextEditingController();
+  final _intervalsCtrl = TextEditingController(text: '3, 7, 15');
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _descCtrl.dispose();
+    _intervalsCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 24, right: 24, top: 24,
+        bottom: MediaQuery.viewInsetsOf(context).bottom + 24,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Add Study Topic',
+              style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _nameCtrl,
+            decoration: const InputDecoration(
+                labelText: 'Topic name *',
+                hintText: 'e.g. Reinforcement Learning'),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _descCtrl,
+            decoration:
+                const InputDecoration(labelText: 'Description (optional)'),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _intervalsCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Review intervals (days)',
+              hintText: 'e.g. 3, 7, 15, 30',
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'You will be reminded to review this topic after each interval.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 20),
+          Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+            TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel')),
+            const SizedBox(width: 8),
+            FilledButton(
+              onPressed: _saving ? null : _add,
+              child: const Text('Add Topic'),
+            ),
+          ]),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _add() async {
+    if (_nameCtrl.text.trim().isEmpty) return;
+    setState(() => _saving = true);
+    try {
+      final intervals = _intervalsCtrl.text
+          .split(',')
+          .map((s) => int.tryParse(s.trim()))
+          .whereType<int>()
+          .toList();
+
+      final bridge = await ref.read(pythonBridgeProvider.future);
+      await bridge.invoke(command: 'add_study_topic', data: {
+        'name': _nameCtrl.text.trim(),
+        'description': _descCtrl.text.trim().isEmpty
+            ? null
+            : _descCtrl.text.trim(),
+        'started_date': DateTime.now().toIso8601String().substring(0, 10),
+        'custom_intervals': intervals.isEmpty ? [3, 7, 15] : intervals,
+      });
+      widget.onAdded();
+      if (mounted) Navigator.pop(context);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+}
