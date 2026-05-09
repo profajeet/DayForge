@@ -1,33 +1,41 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart' as sqflite_native;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'python_bridge.dart';
+import '../platform/platform_db.dart';
 
-/// Mobile/desktop fallback: executes all operations in Dart using sqflite.
+/// Mobile/desktop/web: executes all operations in Dart using sqflite.
 class DartBridge implements PythonBridge {
   Database? _db;
 
   Future<Database> _getDb() async {
     if (_db != null) return _db!;
 
-    final String dbPath;
-    final DatabaseFactory factory;
+    final _OpenConfig cfg;
 
-    if (Platform.isAndroid || Platform.isIOS) {
-      factory = sqflite_native.databaseFactory;
+    if (kIsWeb) {
+      // Uses sqflite_common_ffi_web factory (no SharedWorker — main thread).
+      cfg = _OpenConfig(factory: webDatabaseFactory, path: 'mytracker.db');
+    } else if (Platform.isAndroid || Platform.isIOS) {
       final dbsDir = await sqflite_native.getDatabasesPath();
-      dbPath = p.join(dbsDir, 'mytracker.db');
+      cfg = _OpenConfig(
+        factory: sqflite_native.databaseFactory,
+        path: p.join(dbsDir, 'mytracker.db'),
+      );
     } else {
       sqfliteFfiInit();
-      factory = databaseFactoryFfi;
       final dir = await getApplicationDocumentsDirectory();
-      dbPath = p.join(dir.path, 'mytracker.db');
+      cfg = _OpenConfig(
+        factory: databaseFactoryFfi,
+        path: p.join(dir.path, 'mytracker.db'),
+      );
     }
 
-    _db = await factory.openDatabase(
-      dbPath,
+    _db = await cfg.factory.openDatabase(
+      cfg.path,
       options: OpenDatabaseOptions(
         version: 3,
         onCreate: _createSchema,
@@ -777,4 +785,10 @@ class DartBridge implements PythonBridge {
     }
     return {'items': result};
   }
+}
+
+class _OpenConfig {
+  final DatabaseFactory factory;
+  final String path;
+  const _OpenConfig({required this.factory, required this.path});
 }

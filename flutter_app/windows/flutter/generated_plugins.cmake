@@ -3,6 +3,9 @@
 #
 
 list(APPEND FLUTTER_PLUGIN_LIST
+  firebase_auth
+  firebase_core
+  firebase_storage
   flutter_timezone
   permission_handler_windows
   sqlite3_flutter_libs

@@ -1,7 +1,9 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart' as sqflite_native show getDatabasesPath;
 
 import 'process_bridge.dart';
 import 'dart_bridge.dart';
@@ -14,9 +16,10 @@ abstract class PythonBridge {
     Duration timeout = const Duration(seconds: 15),
   });
 
-  /// Factory: returns ProcessBridge on desktop, DartBridge on mobile.
+  /// Factory: web → DartBridge (WASM SQLite), mobile → DartBridge (sqflite),
+  /// desktop → ProcessBridge (Python subprocess).
   static Future<PythonBridge> create() async {
-    if (Platform.isAndroid || Platform.isIOS) {
+    if (kIsWeb || Platform.isAndroid || Platform.isIOS) {
       return DartBridge();
     }
     final pythonExe = await _findPython();
@@ -54,20 +57,21 @@ abstract class PythonBridge {
     // When using a compiled bundled binary, script path is empty.
     final override = Platform.environment['MYTRACKER_PYTHON_PATH'];
     if (override == null || override.isEmpty) {
-      // Check for compiled binary — if found, no script needed
       final exeDir = p.dirname(Platform.resolvedExecutable);
       if (File(p.join(exeDir, 'mytracker_backend')).existsSync()) return '';
     }
-    // Development: find main.py relative to working dir or via env
     final scriptOverride = Platform.environment['MYTRACKER_SCRIPT_PATH'];
     if (scriptOverride != null && scriptOverride.isNotEmpty) {
       return scriptOverride;
     }
-    // Default: assume running from flutter_app/, so ../python_backend/
     return p.join(Directory.current.path, '..', 'python_backend', 'main.py');
   }
 
   static Future<String> _dbPath() async {
+    if (Platform.isAndroid) {
+      return p.join(
+          await sqflite_native.getDatabasesPath(), 'mytracker.db');
+    }
     final dir = await getApplicationDocumentsDirectory();
     return p.join(dir.path, 'mytracker.db');
   }

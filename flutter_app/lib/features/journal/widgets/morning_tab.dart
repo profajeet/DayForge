@@ -11,7 +11,6 @@ class MorningTab extends ConsumerWidget {
     final habitsAsync = ref.watch(habitDefinitionsProvider);
     final notifier = ref.read(journalDraftProvider(date).notifier);
     final draft = ref.watch(journalDraftProvider(date));
-
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -104,31 +103,68 @@ class MorningTab extends ConsumerWidget {
             label: 'Blockers / Distractions',
             value: draft.blockers,
             onChanged: notifier.setBlockers),
-        const SizedBox(height: 20),
+        const SizedBox(height: 28),
 
-        // Estimated hours
-        Text('Estimated Hours',
+        const Divider(),
+        const SizedBox(height: 12),
+
+        // Capture / Notes (from evening)
+        Text('Capture / Notes / Reflection',
             style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 4),
+        Text(
+            '• Write freely — what happened, thoughts, progress, problems.\n'
+            '• Idea / Thought → Next action (verb):',
+            style: Theme.of(context)
+                .textTheme
+                .bodySmall
+                ?.copyWith(color: Theme.of(context).colorScheme.outline)),
         const SizedBox(height: 8),
-        Row(children: [
-          Expanded(
-              child: _HoursField(
-                  label: 'PhD',
-                  value: draft.phdHoursEst,
-                  onChanged: notifier.setPhdHours)),
-          const SizedBox(width: 8),
-          Expanded(
-              child: _HoursField(
-                  label: 'Startup',
-                  value: draft.startupHoursEst,
-                  onChanged: notifier.setStartupHours)),
-          const SizedBox(width: 8),
-          Expanded(
-              child: _HoursField(
-                  label: 'Other',
-                  value: draft.otherHoursEst,
-                  onChanged: notifier.setOtherHours)),
-        ]),
+        TextField(
+          decoration: const InputDecoration(
+            hintText: 'Start writing…',
+            border: OutlineInputBorder(),
+          ),
+          maxLines: 8,
+          controller: TextEditingController(text: draft.captureNotes)
+            ..selection =
+                TextSelection.collapsed(offset: draft.captureNotes.length),
+          onChanged: notifier.setCaptureNotes,
+        ),
+        const SizedBox(height: 24),
+
+        // End-of-Day Review (gated after 5 PM)
+        Text('End-of-Day Review',
+            style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 4),
+        ...[
+          const SizedBox(height: 12),
+          _ReviewRow(
+            label: 'PhD Goals',
+            value: draft.eodPhdStatus,
+            onChanged: notifier.setEodPhd,
+          ),
+          const SizedBox(height: 12),
+          _ReviewRow(
+            label: 'Startup Goals',
+            value: draft.eodStartupStatus,
+            onChanged: notifier.setEodStartup,
+          ),
+          const SizedBox(height: 24),
+          if (draft.eodPhdStatus != null || draft.eodStartupStatus != null)
+            FilledButton.icon(
+              icon: const Icon(Icons.check_circle_outline),
+              label: const Text('Save Evening Review'),
+              onPressed: () async {
+                await notifier.saveEod();
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Evening review saved!')),
+                  );
+                }
+              },
+            ),
+        ],
         const SizedBox(height: 24),
       ],
     );
@@ -193,25 +229,33 @@ class _PlanField extends StatelessWidget {
   }
 }
 
-class _HoursField extends StatelessWidget {
+class _ReviewRow extends StatelessWidget {
   final String label;
-  final double? value;
-  final void Function(double?) onChanged;
+  final String? value;
+  final void Function(String?) onChanged;
 
-  const _HoursField(
+  const _ReviewRow(
       {required this.label, required this.value, required this.onChanged});
 
   @override
   Widget build(BuildContext context) {
-    return TextField(
-      decoration: InputDecoration(labelText: label, suffixText: 'hr'),
-      keyboardType:
-          const TextInputType.numberWithOptions(decimal: true),
-      controller: TextEditingController(
-          text: value != null ? value.toString() : '')
-        ..selection = TextSelection.collapsed(
-            offset: value != null ? value.toString().length : 0),
-      onChanged: (v) => onChanged(double.tryParse(v)),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: Theme.of(context).textTheme.bodyMedium),
+        const SizedBox(height: 6),
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'yes', label: Text('Yes')),
+            ButtonSegment(value: 'partial', label: Text('Partial')),
+            ButtonSegment(value: 'no', label: Text('No')),
+          ],
+          selected: value != null ? {value!} : {},
+          emptySelectionAllowed: true,
+          onSelectionChanged: (s) =>
+              onChanged(s.isEmpty ? null : s.first),
+        ),
+      ],
     );
   }
 }

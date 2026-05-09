@@ -8,7 +8,6 @@ import '../providers/journal_provider.dart';
 import '../widgets/morning_tab.dart';
 import '../widgets/reflection_tab.dart';
 import '../widgets/todo_tab.dart';
-import '../widgets/evening_tab.dart';
 
 class JournalScreen extends ConsumerWidget {
   final String? date;
@@ -39,7 +38,7 @@ class _JournalEditorState extends ConsumerState<_JournalEditor>
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 4, vsync: this);
+    _tabs = TabController(length: 3, vsync: this);
   }
 
   @override
@@ -96,10 +95,9 @@ class _JournalEditorState extends ConsumerState<_JournalEditor>
         bottom: TabBar(
           controller: _tabs,
           tabs: const [
-            Tab(icon: Icon(Icons.wb_sunny_outlined), text: 'Morning'),
+            Tab(icon: Icon(Icons.calendar_today_outlined), text: 'Daily'),
             Tab(icon: Icon(Icons.edit_note_outlined), text: 'Reflection'),
             Tab(icon: Icon(Icons.checklist_outlined), text: 'Todo'),
-            Tab(icon: Icon(Icons.nights_stay_outlined), text: 'Evening'),
           ],
         ),
         actions: [
@@ -140,7 +138,6 @@ class _JournalEditorState extends ConsumerState<_JournalEditor>
                 MorningTab(date: widget.date),
                 ReflectionTab(date: widget.date),
                 TodoTab(date: widget.date),
-                EveningTab(date: widget.date),
               ],
             );
           },

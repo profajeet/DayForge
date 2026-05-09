@@ -17,9 +17,17 @@ class AdaptiveScaffold extends StatelessWidget {
   int _selectedIndex(BuildContext context) {
     final location = GoRouterState.of(context).uri.toString();
     for (int i = 0; i < _destinations.length; i++) {
-      if (location.startsWith(_destinations[i].path)) return i;
+      final path = _destinations[i].path;
+      if (path == '/' ? location == '/' : location.startsWith(path)) return i;
     }
     return 0;
+  }
+
+  void _navigate(BuildContext context, int i) {
+    // Modals are opened with useRootNavigator: true, so pop from root navigator.
+    final rootNav = Navigator.of(context, rootNavigator: true);
+    if (rootNav.canPop()) rootNav.pop();
+    context.go(_destinations[i].path);
   }
 
   @override
@@ -33,8 +41,7 @@ class AdaptiveScaffold extends StatelessWidget {
           children: [
             NavigationDrawer(
               selectedIndex: index,
-              onDestinationSelected: (i) =>
-                  context.go(_destinations[i].path),
+              onDestinationSelected: (i) => _navigate(context, i),
               children: [
                 const Padding(
                   padding: EdgeInsets.fromLTRB(28, 16, 16, 10),
@@ -59,8 +66,7 @@ class AdaptiveScaffold extends StatelessWidget {
           children: [
             NavigationRail(
               selectedIndex: index,
-              onDestinationSelected: (i) =>
-                  context.go(_destinations[i].path),
+              onDestinationSelected: (i) => _navigate(context, i),
               labelType: NavigationRailLabelType.selected,
               destinations: _destinations
                   .map((d) => NavigationRailDestination(
@@ -80,7 +86,7 @@ class AdaptiveScaffold extends StatelessWidget {
         body: child,
         bottomNavigationBar: NavigationBar(
           selectedIndex: index,
-          onDestinationSelected: (i) => context.go(_destinations[i].path),
+          onDestinationSelected: (i) => _navigate(context, i),
           destinations: _destinations
               .map((d) => NavigationDestination(
                     icon: Icon(d.icon),

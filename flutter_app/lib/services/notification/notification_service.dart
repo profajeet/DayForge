@@ -133,9 +133,12 @@ class NotificationService {
         'study_reviews', 'Study Reviews',
         channelDescription: 'Reminders to review study topics',
         importance: Importance.high,
+        priority: Priority.high,
+        playSound: true,
+        enableVibration: true,
       ),
-      iOS: DarwinNotificationDetails(),
-      macOS: DarwinNotificationDetails(),
+      iOS: DarwinNotificationDetails(presentSound: true, presentBanner: true),
+      macOS: DarwinNotificationDetails(presentSound: true),
     );
     try {
       await _plugin.zonedSchedule(
@@ -182,10 +185,13 @@ class NotificationService {
       android: AndroidNotificationDetails(
         'reminders', 'Custom Reminders',
         channelDescription: 'User-defined repeating reminders',
-        importance: Importance.defaultImportance,
+        importance: Importance.high,
+        priority: Priority.high,
+        playSound: true,
+        enableVibration: true,
       ),
-      iOS: DarwinNotificationDetails(),
-      macOS: DarwinNotificationDetails(),
+      iOS: DarwinNotificationDetails(presentSound: true, presentBanner: true),
+      macOS: DarwinNotificationDetails(presentSound: true),
     );
 
     for (int i = 0; i < 64 && next != null; i++) {
@@ -238,13 +244,16 @@ class NotificationService {
 
     const details = NotificationDetails(
       android: AndroidNotificationDetails(
-        'journal', 'Journal Reminders',
+        'journal_reminders', 'Journal Reminders',
         channelDescription: 'Daily journal reminders',
         importance: Importance.high,
         priority: Priority.high,
+        playSound: true,
+        enableVibration: true,
+        enableLights: true,
       ),
-      iOS: DarwinNotificationDetails(),
-      macOS: DarwinNotificationDetails(),
+      iOS: DarwinNotificationDetails(presentSound: true, presentBanner: true),
+      macOS: DarwinNotificationDetails(presentSound: true),
     );
     try {
       await _plugin.zonedSchedule(

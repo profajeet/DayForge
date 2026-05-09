@@ -8,6 +8,7 @@ import '../../../features/study/providers/study_provider.dart';
 import '../../../features/time_tracker/providers/timer_provider.dart';
 import '../../../services/notification/notification_service.dart';
 import '../../../services/python_bridge/python_bridge.dart';
+import '../../../services/sync_service.dart';
 
 // Provider that loads today's todo items directly from the DB
 final _todayTodosProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
@@ -28,16 +29,20 @@ class DashboardScreen extends ConsumerWidget {
     final todayLabel = DateFormat('EEEE, MMMM d').format(DateTime.now());
     final timer = ref.watch(timerProvider);
     final dueAsync = ref.watch(dueTopicsProvider);
-    final bridgeAsync = ref.watch(pythonBridgeProvider);
     final todosAsync = ref.watch(_todayTodosProvider);
 
     return Scaffold(
       appBar: AppBar(
+        leading: IconButton(
+          icon: const Icon(Icons.notifications_outlined),
+          tooltip: 'Status & Notifications',
+          onPressed: () => _showNotifications(context),
+        ),
         title: const Text('DayForge'),
         actions: [
           IconButton(
             icon: const Icon(Icons.settings_outlined),
-            onPressed: () => _showSettings(context, ref),
+            onPressed: () => _showSettings(context),
           ),
         ],
       ),
@@ -50,14 +55,6 @@ class DashboardScreen extends ConsumerWidget {
                   .textTheme
                   .headlineSmall
                   ?.copyWith(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 4),
-          bridgeAsync.when(
-            data: (_) => const _StatusChip(ok: true, label: 'Backend ready'),
-            loading: () =>
-                const _StatusChip(ok: null, label: 'Initializing…'),
-            error: (e, _) =>
-                _StatusChip(ok: false, label: 'Backend error: $e'),
-          ),
           const SizedBox(height: 20),
 
           // Active timer card
@@ -105,29 +102,154 @@ class DashboardScreen extends ConsumerWidget {
           const SizedBox(height: 10),
           _ActionGrid(today: today),
           const SizedBox(height: 24),
-
-          // Rules reminder card
-          Card(
-            color: Theme.of(context).colorScheme.surfaceContainerHighest,
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Text(
-                'RULES: Keep it short · Finish small things · No guilt · '
-                'Deep work = phone off · Learning/Reading → add to TO DO',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ),
-          ),
         ],
       ),
     );
   }
 
-  void _showSettings(BuildContext context, WidgetRef ref) {
+  void _showNotifications(BuildContext context) {
     showModalBottomSheet(
       context: context,
-      builder: (_) => _SettingsSheet(ref: ref),
+      useRootNavigator: true,
+      builder: (_) => const _NotificationPanel(),
     );
+  }
+
+  void _showSettings(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      useRootNavigator: true,
+      builder: (_) => const _SettingsSheet(),
+    );
+  }
+}
+
+// ── Notification / Status Panel ───────────────────────────────────────────────
+
+class _NotificationPanel extends ConsumerWidget {
+  const _NotificationPanel();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final bridgeAsync = ref.watch(pythonBridgeProvider);
+    final timer = ref.watch(timerProvider);
+    final dueAsync = ref.watch(dueTopicsProvider);
+    final todosAsync = ref.watch(_todayTodosProvider);
+
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Status', style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 16),
+
+          // Backend status
+          _StatusRow(
+            icon: bridgeAsync.when(
+              data: (_) => Icons.check_circle_outline,
+              loading: () => Icons.hourglass_empty,
+              error: (_, __) => Icons.error_outline,
+            ),
+            iconColor: bridgeAsync.when(
+              data: (_) => Colors.green,
+              loading: () => Colors.orange,
+              error: (_, __) => Colors.red,
+            ),
+            label: bridgeAsync.when(
+              data: (_) => 'Backend ready',
+              loading: () => 'Backend initializing…',
+              error: (e, _) => 'Backend error: $e',
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // Active timer
+          _StatusRow(
+            icon: timer != null ? Icons.timer : Icons.timer_off_outlined,
+            iconColor: timer != null
+                ? Theme.of(context).colorScheme.primary
+                : Theme.of(context).colorScheme.outline,
+            label: timer != null
+                ? 'Timer running: ${timer.taskName} (${timer.elapsedFormatted})'
+                : 'No active timer',
+          ),
+          const SizedBox(height: 12),
+
+          // Study reviews
+          dueAsync.when(
+            data: (items) => _StatusRow(
+              icon: items.isNotEmpty
+                  ? Icons.school_outlined
+                  : Icons.check_circle_outline,
+              iconColor: items.isNotEmpty
+                  ? Theme.of(context).colorScheme.tertiary
+                  : Colors.green,
+              label: items.isNotEmpty
+                  ? '${items.length} study review${items.length == 1 ? '' : 's'} due today'
+                  : 'No study reviews due',
+            ),
+            loading: () => const _StatusRow(
+              icon: Icons.hourglass_empty,
+              iconColor: Colors.orange,
+              label: 'Loading study reviews…',
+            ),
+            error: (_, __) => const SizedBox.shrink(),
+          ),
+          const SizedBox(height: 12),
+
+          // Pending todos
+          todosAsync.when(
+            data: (todos) {
+              final pending =
+                  todos.where((t) => (t['is_done'] as int? ?? 0) == 0).length;
+              return _StatusRow(
+                icon: pending > 0
+                    ? Icons.checklist_outlined
+                    : Icons.check_circle_outline,
+                iconColor: pending > 0
+                    ? Theme.of(context).colorScheme.primary
+                    : Colors.green,
+                label: pending > 0
+                    ? '$pending pending task${pending == 1 ? '' : 's'} today'
+                    : 'All tasks done for today',
+              );
+            },
+            loading: () => const _StatusRow(
+              icon: Icons.hourglass_empty,
+              iconColor: Colors.orange,
+              label: 'Loading tasks…',
+            ),
+            error: (_, __) => const SizedBox.shrink(),
+          ),
+          const SizedBox(height: 8),
+        ],
+      ),
+    );
+  }
+}
+
+class _StatusRow extends StatelessWidget {
+  final IconData icon;
+  final Color iconColor;
+  final String label;
+
+  const _StatusRow({
+    required this.icon,
+    required this.iconColor,
+    required this.label,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(children: [
+      Icon(icon, size: 20, color: iconColor),
+      const SizedBox(width: 10),
+      Expanded(
+        child: Text(label, style: Theme.of(context).textTheme.bodyMedium),
+      ),
+    ]);
   }
 }
 
@@ -152,7 +274,6 @@ class _TodayTodosCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Show at most 5 items on the dashboard
     final displayed = todos.take(5).toList();
     final overflow = todos.length - displayed.length;
 
@@ -224,38 +345,6 @@ class _TodayTodosCard extends StatelessWidget {
 
 // ── Shared widgets ────────────────────────────────────────────────────────────
 
-class _StatusChip extends StatelessWidget {
-  final bool? ok;
-  final String label;
-  const _StatusChip({required this.ok, required this.label});
-
-  @override
-  Widget build(BuildContext context) {
-    final color = ok == null
-        ? Colors.orange
-        : ok!
-            ? Colors.green
-            : Colors.red;
-    return Row(children: [
-      Icon(
-        ok == null
-            ? Icons.hourglass_empty
-            : ok!
-                ? Icons.check_circle_outline
-                : Icons.error_outline,
-        size: 14,
-        color: color,
-      ),
-      const SizedBox(width: 4),
-      Text(label,
-          style: Theme.of(context)
-              .textTheme
-              .bodySmall
-              ?.copyWith(color: color)),
-    ]);
-  }
-}
-
 class _ActiveTimerCard extends StatelessWidget {
   final ActiveTimer timer;
   const _ActiveTimerCard({required this.timer});
@@ -323,13 +412,8 @@ class _ActionGrid extends StatelessWidget {
       childAspectRatio: 1.6,
       children: [
         _GridCard(
-          icon: Icons.wb_sunny_outlined,
-          label: 'Morning Journal',
-          onTap: () => context.go('${Routes.journal}/$today'),
-        ),
-        _GridCard(
-          icon: Icons.nights_stay_outlined,
-          label: 'Evening Review',
+          icon: Icons.calendar_today_outlined,
+          label: 'Daily Journal',
           onTap: () => context.go('${Routes.journal}/$today'),
         ),
         _GridCard(
@@ -396,12 +480,11 @@ class _GridCard extends StatelessWidget {
   }
 }
 
-class _SettingsSheet extends StatelessWidget {
-  final WidgetRef ref;
-  const _SettingsSheet({required this.ref});
+class _SettingsSheet extends ConsumerWidget {
+  const _SettingsSheet();
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final themeMode = ref.watch(appThemeModeProvider);
 
     return Padding(
@@ -419,19 +502,8 @@ class _SettingsSheet extends StatelessWidget {
                 ref.read(appThemeModeProvider.notifier).toggle(),
           ),
           const Divider(),
-          ListTile(
-            leading: const Icon(Icons.cloud_upload_outlined),
-            title: const Text('Google Drive Sync'),
-            subtitle: const Text('Back up your data to Drive'),
-            onTap: () {
-              Navigator.pop(context);
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                    content: Text(
-                        'Sign in with Google from the sync screen (coming soon)')),
-              );
-            },
-          ),
+          const _SyncSection(),
+          const Divider(),
           ListTile(
             leading: const Icon(Icons.notifications_outlined),
             title: const Text('Notification Permissions'),
@@ -447,5 +519,215 @@ class _SettingsSheet extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+// ── Sync Section ──────────────────────────────────────────────────────────────
+
+class _SyncSection extends ConsumerStatefulWidget {
+  const _SyncSection();
+
+  @override
+  ConsumerState<_SyncSection> createState() => _SyncSectionState();
+}
+
+class _SyncSectionState extends ConsumerState<_SyncSection> {
+  bool _loading = false;
+
+  SyncService get _sync => ref.read(syncServiceProvider);
+
+  @override
+  void initState() {
+    super.initState();
+    _sync.tryRestoreSession();
+    setState(() {}); // refresh sign-in state after session check
+  }
+
+  Future<void> _signIn() async {
+    setState(() => _loading = true);
+    try {
+      final ok = await _sync.signIn();
+      if (!ok && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Sign-in cancelled')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _backup() async {
+    setState(() => _loading = true);
+    try {
+      final time = await _sync.pushToCloud();
+      ref.invalidate(lastSyncTimeProvider);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+                'Backed up at ${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Backup failed: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _restore() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Restore from Cloud?'),
+        content: const Text(
+            'This replaces your current local data with the cloud backup. '
+            'A local .bak file will be kept. Continue?'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Restore')),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    setState(() => _loading = true);
+    try {
+      await _sync.pullFromCloud();
+      // Reopen bridge with the restored DB
+      ref.invalidate(pythonBridgeProvider);
+      ref.invalidate(lastSyncTimeProvider);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Data restored — reloading…')),
+        );
+        Navigator.pop(context); // close settings sheet
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Restore failed: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isSignedIn = _sync.isSignedIn;
+    final lastSyncAsync = ref.watch(lastSyncTimeProvider);
+
+    if (!isSignedIn) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            const Icon(Icons.cloud_outlined, size: 20),
+            const SizedBox(width: 10),
+            Text('Cloud Sync',
+                style: Theme.of(context).textTheme.titleSmall),
+          ]),
+          const SizedBox(height: 4),
+          Text('Sign in to sync your data across devices.',
+              style: Theme.of(context)
+                  .textTheme
+                  .bodySmall
+                  ?.copyWith(color: Theme.of(context).colorScheme.outline)),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            icon: _loading
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.login),
+            label: const Text('Sign in with Google'),
+            onPressed: _loading ? null : _signIn,
+          ),
+        ],
+      );
+    }
+
+    final email = _sync.currentUser?.email ?? '';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(children: [
+          const Icon(Icons.cloud_done_outlined, size: 20,
+              color: Colors.green),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(email,
+                style: Theme.of(context).textTheme.bodyMedium,
+                overflow: TextOverflow.ellipsis),
+          ),
+        ]),
+        const SizedBox(height: 4),
+        lastSyncAsync.when(
+          data: (t) => Text(
+            t == null
+                ? 'Never synced'
+                : 'Last synced: ${_timeAgo(t)}',
+            style: Theme.of(context)
+                .textTheme
+                .bodySmall
+                ?.copyWith(color: Theme.of(context).colorScheme.outline),
+          ),
+          loading: () => const SizedBox.shrink(),
+          error: (_, __) => const SizedBox.shrink(),
+        ),
+        const SizedBox(height: 10),
+        Row(children: [
+          FilledButton.tonal(
+            onPressed: _loading ? null : _backup,
+            child: _loading
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+                : const Text('Back Up Now'),
+          ),
+          const SizedBox(width: 8),
+          OutlinedButton(
+            onPressed: _loading ? null : _restore,
+            child: const Text('Restore'),
+          ),
+        ]),
+        const SizedBox(height: 4),
+        TextButton(
+          onPressed: () async {
+            await _sync.signOut();
+            if (mounted) setState(() {});
+          },
+          style: TextButton.styleFrom(
+              padding: EdgeInsets.zero,
+              visualDensity: VisualDensity.compact),
+          child: Text('Sign out',
+              style: TextStyle(
+                  color: Theme.of(context).colorScheme.outline,
+                  fontSize: 12)),
+        ),
+      ],
+    );
+  }
+
+  String _timeAgo(DateTime t) {
+    final diff = DateTime.now().difference(t);
+    if (diff.inMinutes < 1) return 'just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 24) return '${diff.inHours}h ago';
+    return '${diff.inDays}d ago';
   }
 }

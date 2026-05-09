@@ -87,26 +87,32 @@ class _TimerTabState extends ConsumerState<_TimerTab> {
         children: [
           // Live display
           Container(
-            padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 48),
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 24),
             decoration: BoxDecoration(
               color: Theme.of(context).colorScheme.primaryContainer,
               borderRadius: BorderRadius.circular(20),
             ),
             child: Column(children: [
-              Text(
-                timer?.elapsedFormatted ?? '00:00:00',
-                style: Theme.of(context).textTheme.displayLarge?.copyWith(
-                      fontFeatures: [const FontFeature.tabularFigures()],
-                      color: Theme.of(context).colorScheme.onPrimaryContainer,
-                    ),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  timer?.elapsedFormatted ?? '00:00:00',
+                  style: Theme.of(context).textTheme.displayLarge?.copyWith(
+                        fontFeatures: [const FontFeature.tabularFigures()],
+                        color: Theme.of(context).colorScheme.onPrimaryContainer,
+                      ),
+                ),
               ),
               if (timer != null) ...[
                 const SizedBox(height: 8),
-                Text(timer.taskName,
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        color: Theme.of(context)
-                            .colorScheme
-                            .onPrimaryContainer)),
+                Text(
+                  timer.taskName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      color: Theme.of(context).colorScheme.onPrimaryContainer),
+                ),
                 if (timer.category != null)
                   Text(timer.category!,
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
