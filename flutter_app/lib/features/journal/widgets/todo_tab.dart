@@ -108,9 +108,20 @@ class _TodoTabState extends ConsumerState<TodoTab> {
                                   decoration: TextDecoration.lineThrough)
                               : null,
                         ),
-                        trailing: item.priority == 'none'
-                            ? null
-                            : _PriorityBadge(priority: item.priority),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (item.priority != 'none')
+                              _PriorityBadge(priority: item.priority),
+                            IconButton(
+                              icon: const Icon(Icons.delete_outline, size: 18),
+                              color: Theme.of(context).colorScheme.outline,
+                              visualDensity: VisualDensity.compact,
+                              tooltip: 'Delete task',
+                              onPressed: () => notifier.removeTodo(i),
+                            ),
+                          ],
+                        ),
                       ),
                     );
                   },

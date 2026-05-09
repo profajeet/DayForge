@@ -1,5 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:crypto/crypto.dart';
+import 'package:encrypt/encrypt.dart' as enc;
 import 'package:excel/excel.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -7,8 +10,110 @@ import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
 import '../../../core/router/route_names.dart';
+import '../../../features/study/providers/study_provider.dart';
 import '../../../services/python_bridge/python_bridge.dart';
 import '../providers/journal_provider.dart';
+
+// ── Encryption helpers ────────────────────────────────────────────────────────
+
+const _encMagic = [0x44, 0x46, 0x45, 0x4E, 0x43, 0x31]; // "DFENC1"
+
+Uint8List _encryptBytes(Uint8List data, String password) {
+  final keyBytes = sha256
+      .convert(utf8.encode('$password|DayForge_v1'))
+      .bytes;
+  final key = enc.Key(Uint8List.fromList(keyBytes));
+  final iv = enc.IV.fromSecureRandom(16);
+  final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
+  final encrypted = encrypter.encryptBytes(data, iv: iv);
+  return Uint8List.fromList([..._encMagic, ...iv.bytes, ...encrypted.bytes]);
+}
+
+bool _isEncrypted(Uint8List bytes) {
+  if (bytes.length < 22) return false;
+  for (int i = 0; i < _encMagic.length; i++) {
+    if (bytes[i] != _encMagic[i]) return false;
+  }
+  return true;
+}
+
+Uint8List _decryptBytes(Uint8List data, String password) {
+  if (!_isEncrypted(data)) throw Exception('Not a valid encrypted DayForge file');
+  final keyBytes = sha256
+      .convert(utf8.encode('$password|DayForge_v1'))
+      .bytes;
+  final key = enc.Key(Uint8List.fromList(keyBytes));
+  final iv = enc.IV(data.sublist(6, 22));
+  final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
+  final decrypted =
+      encrypter.decryptBytes(enc.Encrypted(data.sublist(22)), iv: iv);
+  return Uint8List.fromList(decrypted);
+}
+
+// ── Password dialog ───────────────────────────────────────────────────────────
+
+Future<String?> _showPasswordDialog(
+  BuildContext context, {
+  required bool forImport,
+}) async {
+  final controller = TextEditingController();
+  bool obscure = true;
+
+  return showDialog<String?>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDs) => AlertDialog(
+        title: Text(forImport ? 'Enter File Password' : 'Export Options'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (!forImport)
+              Text(
+                'Enter a password to encrypt the export file.\nLeave empty to export as plain Excel.',
+                style: Theme.of(ctx).textTheme.bodySmall,
+              ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              obscureText: obscure,
+              autofocus: true,
+              decoration: InputDecoration(
+                labelText: 'Password',
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  icon: Icon(obscure ? Icons.visibility : Icons.visibility_off),
+                  onPressed: () => setDs(() => obscure = !obscure),
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          if (!forImport)
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, ''),
+              child: const Text('No Encryption'),
+            ),
+          FilledButton(
+            onPressed: () {
+              final pw = controller.text.trim();
+              if (forImport && pw.isEmpty) return;
+              Navigator.pop(ctx, pw);
+            },
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+// ── Screen ────────────────────────────────────────────────────────────────────
 
 class JournalHistoryScreen extends ConsumerWidget {
   const JournalHistoryScreen({super.key});
@@ -43,6 +148,11 @@ class JournalHistoryScreen extends ConsumerWidget {
   // ── Export ──────────────────────────────────────────────────────────────────
 
   Future<void> _exportToExcel(BuildContext context, WidgetRef ref) async {
+    // Ask for optional password first
+    final password = await _showPasswordDialog(context, forImport: false);
+    if (password == null) return; // cancelled
+    final encrypt = password.isNotEmpty;
+
     try {
       final bridge = await ref.read(pythonBridgeProvider.future);
 
@@ -62,6 +172,11 @@ class JournalHistoryScreen extends ConsumerWidget {
       final studyTopics = (studyResult['items'] as List? ?? [])
           .cast<Map<String, dynamic>>();
 
+      final reflResult =
+          await bridge.invoke(command: 'export_reflections', data: {});
+      final reflections = (reflResult['items'] as List? ?? [])
+          .cast<Map<String, dynamic>>();
+
       final excel = Excel.createExcel();
 
       // ── Sheet 1: Journals ─────────────────────────────────────────────────
@@ -70,7 +185,6 @@ class JournalHistoryScreen extends ConsumerWidget {
         'Date', 'Day', 'Wake Time', 'Sleep Time', 'Energy Level',
         'Mental State', 'Wins', 'Improvement', 'Tomorrow Plan', 'Blockers',
         'Capture Notes', 'EOD PhD', 'EOD Startup', 'EOD Filled',
-        'Todos (P1)', 'Todos (P2)', 'Todos (P3)', 'Todos (None)',
         'Habit: Exercise', 'Habit: Meditation', 'Habit: Reading',
         'Habit: Learning', 'Habit: IgniteRD', 'Habit: 8hr Sleep',
         'Habit: No Social Media',
@@ -84,19 +198,10 @@ class JournalHistoryScreen extends ConsumerWidget {
       }
       for (int rowIdx = 0; rowIdx < journalEntries.length; rowIdx++) {
         final e = journalEntries[rowIdx];
-        final todos =
-            (e['todo_items'] as List? ?? []).cast<Map<String, dynamic>>();
         final habits =
             (e['habit_completions'] as List? ?? []).cast<Map<String, dynamic>>();
         final checkins =
             (e['period_checkins'] as List? ?? []).cast<Map<String, dynamic>>();
-
-        String todosByPriority(String priority) => todos
-            .where((t) =>
-                (t['priority'] as String? ?? 'none') == priority &&
-                (t['is_done'] as int? ?? 0) == 0)
-            .map((t) => t['text'] as String? ?? '')
-            .join('; ');
 
         bool habitDone(String key) => habits
             .any((h) => h['habit_key'] == key && (h['is_done'] as int?) == 1);
@@ -125,26 +230,23 @@ class JournalHistoryScreen extends ConsumerWidget {
         cell(11, TextCellValue(e['eod_phd_status'] as String? ?? ''));
         cell(12, TextCellValue(e['eod_startup_status'] as String? ?? ''));
         cell(13, TextCellValue((e['eod_filled'] as int?) == 1 ? 'Yes' : 'No'));
-        cell(14, TextCellValue(todosByPriority('p1')));
-        cell(15, TextCellValue(todosByPriority('p2')));
-        cell(16, TextCellValue(todosByPriority('p3')));
-        cell(17, TextCellValue(todosByPriority('none')));
-        cell(18, TextCellValue(habitDone('exercise') ? 'Yes' : 'No'));
-        cell(19, TextCellValue(habitDone('meditation') ? 'Yes' : 'No'));
-        cell(20, TextCellValue(habitDone('reading') ? 'Yes' : 'No'));
-        cell(21, TextCellValue(habitDone('learning') ? 'Yes' : 'No'));
-        cell(22, TextCellValue(habitDone('ignite_rd') ? 'Yes' : 'No'));
-        cell(23, TextCellValue(habitDone('sleep_8hr') ? 'Yes' : 'No'));
-        cell(24, TextCellValue(habitDone('no_social_media') ? 'Yes' : 'No'));
-        cell(25, TextCellValue(checkinText('Morning')));
-        cell(26, TextCellValue(checkinText('Afternoon')));
-        cell(27, TextCellValue(checkinText('Evening')));
+        cell(14, TextCellValue(habitDone('exercise') ? 'Yes' : 'No'));
+        cell(15, TextCellValue(habitDone('meditation') ? 'Yes' : 'No'));
+        cell(16, TextCellValue(habitDone('reading') ? 'Yes' : 'No'));
+        cell(17, TextCellValue(habitDone('learning') ? 'Yes' : 'No'));
+        cell(18, TextCellValue(habitDone('ignite_rd') ? 'Yes' : 'No'));
+        cell(19, TextCellValue(habitDone('sleep_8hr') ? 'Yes' : 'No'));
+        cell(20, TextCellValue(habitDone('no_social_media') ? 'Yes' : 'No'));
+        cell(21, TextCellValue(checkinText('Morning')));
+        cell(22, TextCellValue(checkinText('Afternoon')));
+        cell(23, TextCellValue(checkinText('Evening')));
       }
 
       // ── Sheet 2: Time Entries ─────────────────────────────────────────────
       final timeSheet = excel['Time Entries'];
       final timeHeaders = [
-        'Task Name', 'Category', 'Start Time', 'End Time', 'Duration', 'Notes', 'Is Manual',
+        'Task Name', 'Category', 'Start Time', 'End Time',
+        'Duration', 'Notes', 'Is Manual',
       ];
       for (int i = 0; i < timeHeaders.length; i++) {
         timeSheet
@@ -204,38 +306,92 @@ class JournalHistoryScreen extends ConsumerWidget {
         scell(4, IntCellValue((t['pending_reviews'] as int?) ?? 0));
       }
 
-      // Remove the default "Sheet1" that Excel creates
+      // ── Sheet 4: Reflections ──────────────────────────────────────────────
+      final reflSheet = excel['Reflections'];
+      final reflHeaders = ['Date', 'Content', 'Created At'];
+      for (int i = 0; i < reflHeaders.length; i++) {
+        reflSheet
+            .cell(CellIndex.indexByColumnRow(columnIndex: i, rowIndex: 0))
+          ..value = TextCellValue(reflHeaders[i])
+          ..cellStyle = CellStyle(bold: true);
+      }
+      for (int rowIdx = 0; rowIdx < reflections.length; rowIdx++) {
+        final r = reflections[rowIdx];
+        final row = rowIdx + 1;
+        void refcell(int col, CellValue val) => reflSheet
+            .cell(CellIndex.indexByColumnRow(columnIndex: col, rowIndex: row))
+            .value = val;
+        refcell(0, TextCellValue(r['journal_date'] as String? ?? ''));
+        refcell(1, TextCellValue(r['content'] as String? ?? ''));
+        refcell(2, TextCellValue(fmtMs(r['created_at'] as int?)));
+      }
+
+      // ── Sheet 5: Todos ────────────────────────────────────────────────────
+      final todosXlSheet = excel['Todos'];
+      final todosXlHeaders = ['Date', 'Task', 'Priority', 'Done'];
+      for (int i = 0; i < todosXlHeaders.length; i++) {
+        todosXlSheet
+            .cell(CellIndex.indexByColumnRow(columnIndex: i, rowIndex: 0))
+          ..value = TextCellValue(todosXlHeaders[i])
+          ..cellStyle = CellStyle(bold: true);
+      }
+      int todosRow = 1;
+      for (final e in journalEntries) {
+        final date = e['entry_date'] as String? ?? '';
+        final entryTodos =
+            (e['todo_items'] as List? ?? []).cast<Map<String, dynamic>>();
+        for (final t in entryTodos) {
+          void tcl(int col, CellValue val) => todosXlSheet
+              .cell(CellIndex.indexByColumnRow(
+                  columnIndex: col, rowIndex: todosRow))
+              .value = val;
+          tcl(0, TextCellValue(date));
+          tcl(1, TextCellValue(t['text'] as String? ?? ''));
+          tcl(2, TextCellValue(t['priority'] as String? ?? 'none'));
+          tcl(3, TextCellValue((t['is_done'] as int? ?? 0) == 1 ? 'Yes' : 'No'));
+          todosRow++;
+        }
+      }
+
       excel.delete('Sheet1');
 
-      // ── Save via system file picker (same as browser "Save As") ─────────────
       final rawBytes = excel.save();
       if (rawBytes == null) throw Exception('Failed to generate Excel bytes');
-      final fileBytes = Uint8List.fromList(rawBytes);
+      Uint8List fileBytes = Uint8List.fromList(rawBytes);
 
-      final fileName =
-          'dayforge_export_${DateFormat('yyyyMMdd_HHmm').format(DateTime.now())}.xlsx';
+      final stamp = DateFormat('yyyyMMdd_HHmm').format(DateTime.now());
 
-      // saveFile opens the OS "Save As" dialog (ACTION_CREATE_DOCUMENT on
-      // Android). The user picks the folder (Downloads, Drive, etc.) and the
-      // OS writes the bytes there — no hardcoded paths needed.
+      String fileName;
+      List<String>? extensions;
+      if (encrypt) {
+        fileBytes = _encryptBytes(fileBytes, password);
+        fileName = 'dayforge_export_$stamp.dayforge';
+        extensions = ['dayforge'];
+      } else {
+        fileName = 'dayforge_export_$stamp.xlsx';
+        extensions = ['xlsx'];
+      }
+
       final savedPath = await FilePicker.platform.saveFile(
-        dialogTitle: 'Save DayForge Export',
+        dialogTitle: encrypt
+            ? 'Save Encrypted DayForge Export'
+            : 'Save DayForge Export',
         fileName: fileName,
-        type: FileType.custom,
-        allowedExtensions: ['xlsx'],
+        type: encrypt ? FileType.any : FileType.custom,
+        allowedExtensions: encrypt ? null : extensions,
         bytes: fileBytes,
       );
 
       if (savedPath != null) {
-        // On Android the OS writes via content-resolver; on desktop we must
-        // write the bytes ourselves to the returned path.
         if (!Platform.isAndroid && !Platform.isIOS) {
           await File(savedPath).writeAsBytes(fileBytes);
         }
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('Saved to $savedPath'),
+              content: Text(encrypt
+                  ? 'Encrypted export saved to $savedPath'
+                  : 'Saved to $savedPath'),
               action: SnackBarAction(label: 'OK', onPressed: () {}),
             ),
           );
@@ -256,21 +412,87 @@ class JournalHistoryScreen extends ConsumerWidget {
 
   Future<void> _importFromExcel(BuildContext context, WidgetRef ref) async {
     try {
+      // FileType.any is required for .dayforge files: Android maps FileType.custom
+      // to MIME types and has no registered type for custom extensions, so those
+      // files would be invisible in the picker.
       final result = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['xlsx'],
+        type: FileType.any,
       );
       if (result == null || result.files.isEmpty) return;
 
-      final path = result.files.single.path;
-      if (path == null) return;
+      // On mobile, path may be null but bytes are available directly.
+      final file = result.files.single;
+      Uint8List bytes;
+      if (file.path != null) {
+        bytes = await File(file.path!).readAsBytes();
+      } else if (file.bytes != null) {
+        bytes = file.bytes!;
+      } else {
+        return;
+      }
 
-      final bytes = await File(path).readAsBytes();
+      // Decrypt if needed
+      if (_isEncrypted(bytes)) {
+        if (!context.mounted) return;
+        final password =
+            await _showPasswordDialog(context, forImport: true);
+        if (password == null) return; // cancelled
+        try {
+          bytes = _decryptBytes(bytes, password);
+        } catch (_) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                  content: Text('Wrong password or corrupted file.'),
+                  backgroundColor: Colors.red),
+            );
+          }
+          return;
+        }
+      }
+
       final excel = Excel.decodeBytes(bytes);
       final bridge = await ref.read(pythonBridgeProvider.future);
 
       int journalsImported = 0;
       int timeImported = 0;
+      int reflImported = 0;
+      int studyImported = 0;
+
+      int? parseEpoch(String s) {
+        try {
+          return DateFormat('yyyy-MM-dd HH:mm:ss')
+              .parse(s)
+              .millisecondsSinceEpoch;
+        } catch (_) {
+          return null;
+        }
+      }
+
+      // ── Pre-process Todos sheet ───────────────────────────────────────────
+      final Map<String, List<Map<String, dynamic>>> todosByDate = {};
+      final todosImportSheet = excel.tables['Todos'];
+      if (todosImportSheet != null) {
+        for (int i = 1; i < todosImportSheet.rows.length; i++) {
+          final row = todosImportSheet.rows[i];
+          final date =
+              row.isNotEmpty ? row[0]?.value?.toString().trim() ?? '' : '';
+          if (date.isEmpty) continue;
+          final text =
+              row.length > 1 ? row[1]?.value?.toString().trim() ?? '' : '';
+          if (text.isEmpty) continue;
+          final priority = row.length > 2
+              ? row[2]?.value?.toString().trim().toLowerCase() ?? 'none'
+              : 'none';
+          final doneStr =
+              row.length > 3 ? row[3]?.value?.toString().trim() ?? '' : '';
+          todosByDate.putIfAbsent(date, () => []).add({
+            'priority': priority,
+            'text': text,
+            'is_done': doneStr.toLowerCase() == 'yes' ? 1 : 0,
+          });
+        }
+      }
 
       // ── Import Journals ───────────────────────────────────────────────────
       final journalSheet = excel.tables['Journals'];
@@ -282,12 +504,30 @@ class JournalHistoryScreen extends ConsumerWidget {
           if (dateVal.isEmpty) continue;
 
           String? safeStr(int col) {
-            final v = row.length > col ? row[col]?.value?.toString().trim() : null;
+            final v = row.length > col
+                ? row[col]?.value?.toString().trim()
+                : null;
             return (v == null || v.isEmpty) ? null : v;
           }
 
-          int? safeInt(int col) =>
-              int.tryParse(row.length > col ? row[col]?.value?.toString() ?? '' : '');
+          int? safeInt(int col) => int.tryParse(
+              row.length > col ? row[col]?.value?.toString() ?? '' : '');
+
+          // Columns 14-20 are habit completions (Yes/No).
+          const habitKeys = [
+            'exercise', 'meditation', 'reading', 'learning',
+            'ignite_rd', 'sleep_8hr', 'no_social_media',
+          ];
+          final habitCompletions = <Map<String, dynamic>>[];
+          for (int h = 0; h < habitKeys.length; h++) {
+            final val = safeStr(14 + h);
+            if (val != null) {
+              habitCompletions.add({
+                'habit_key': habitKeys[h],
+                'is_done': val.toLowerCase() == 'yes' ? 1 : 0,
+              });
+            }
+          }
 
           await bridge.invoke(command: 'save_journal', data: {
             'entry_date': dateVal,
@@ -304,10 +544,90 @@ class JournalHistoryScreen extends ConsumerWidget {
             'eod_phd_status': safeStr(11),
             'eod_startup_status': safeStr(12),
             'eod_filled': safeStr(13) == 'Yes' ? 1 : 0,
-            'todo_items': [],
+            'habit_completions': habitCompletions,
+            'todo_items': todosByDate[dateVal] ?? [],
             'hourly_blocks': [],
           });
           journalsImported++;
+        }
+      }
+
+      // ── Import Reflections ────────────────────────────────────────────────
+      final reflSheet = excel.tables['Reflections'];
+      if (reflSheet != null) {
+        final byDate = <String, List<Map<String, dynamic>>>{};
+        final rows = reflSheet.rows;
+        for (int i = 1; i < rows.length; i++) {
+          final row = rows[i];
+          final date =
+              row.isNotEmpty ? row[0]?.value?.toString().trim() ?? '' : '';
+          if (date.isEmpty) continue;
+          final content =
+              row.length > 1 ? row[1]?.value?.toString().trim() ?? '' : '';
+          if (content.isEmpty) continue;
+          final timeStr =
+              row.length > 2 ? row[2]?.value?.toString().trim() ?? '' : '';
+          byDate.putIfAbsent(date, () => []).add({
+            'content': content,
+            'created_at': parseEpoch(timeStr),
+          });
+        }
+        for (final entry in byDate.entries) {
+          await bridge.invoke(command: 'replace_reflections_for_date', data: {
+            'date': entry.key,
+            'items': entry.value,
+          });
+          reflImported += entry.value.length;
+        }
+      }
+
+      // ── Import Study Topics (upsert) ──────────────────────────────────────
+      final studySheet = excel.tables['Study Topics'];
+      if (studySheet != null) {
+        final existingResult =
+            await bridge.invoke(command: 'list_study_topics', data: {});
+        final existingById = <String, int>{
+          for (final t in (existingResult['items'] as List? ?? [])
+              .cast<Map<String, dynamic>>())
+            (t['name'] as String? ?? '').toLowerCase(): t['id'] as int? ?? 0
+        };
+
+        final rows = studySheet.rows;
+        for (int i = 1; i < rows.length; i++) {
+          final row = rows[i];
+          final name =
+              row.isNotEmpty ? row[0]?.value?.toString().trim() ?? '' : '';
+          if (name.isEmpty) continue;
+          final desc =
+              row.length > 1 ? row[1]?.value?.toString().trim() ?? '' : '';
+          final intervalsStr = row.length > 3
+              ? row[3]?.value?.toString().trim() ?? '3,7,15'
+              : '3,7,15';
+          final intervals = intervalsStr
+              .split(',')
+              .map((s) => int.tryParse(s.trim()))
+              .whereType<int>()
+              .toList();
+          final effectiveIntervals =
+              intervals.isEmpty ? [3, 7, 15] : intervals;
+
+          final existingId = existingById[name.toLowerCase()];
+          if (existingId != null) {
+            await bridge.invoke(command: 'update_study_topic', data: {
+              'id': existingId,
+              'name': name,
+              'description': desc.isEmpty ? null : desc,
+              'custom_intervals': effectiveIntervals,
+            });
+          } else {
+            await bridge.invoke(command: 'add_study_topic', data: {
+              'name': name,
+              'description': desc.isEmpty ? null : desc,
+              'custom_intervals': effectiveIntervals,
+            });
+            existingById[name.toLowerCase()] = 0;
+          }
+          studyImported++;
         }
       }
 
@@ -317,31 +637,25 @@ class JournalHistoryScreen extends ConsumerWidget {
         final rows = timeSheet.rows;
         for (int i = 1; i < rows.length; i++) {
           final row = rows[i];
-          final taskName = row.isNotEmpty ? row[0]?.value?.toString().trim() ?? '' : '';
+          final taskName =
+              row.isNotEmpty ? row[0]?.value?.toString().trim() ?? '' : '';
           if (taskName.isEmpty) continue;
-
-          final startStr = row.length > 2 ? row[2]?.value?.toString().trim() ?? '' : '';
-          final endStr = row.length > 3 ? row[3]?.value?.toString().trim() ?? '' : '';
+          final startStr =
+              row.length > 2 ? row[2]?.value?.toString().trim() ?? '' : '';
+          final endStr =
+              row.length > 3 ? row[3]?.value?.toString().trim() ?? '' : '';
           if (startStr.isEmpty || endStr.isEmpty) continue;
-
-          int? parseEpoch(String s) {
-            try {
-              return DateFormat('yyyy-MM-dd HH:mm:ss').parse(s).millisecondsSinceEpoch;
-            } catch (_) {
-              return null;
-            }
-          }
-
           final startMs = parseEpoch(startStr);
           final endMs = parseEpoch(endStr);
           if (startMs == null || endMs == null) continue;
-
           await bridge.invoke(command: 'save_manual_entry', data: {
             'task_name': taskName,
-            'category': row.length > 1 ? row[1]?.value?.toString().trim() : null,
+            'category':
+                row.length > 1 ? row[1]?.value?.toString().trim() : null,
             'start_time': startMs,
             'end_time': endMs,
-            'notes': row.length > 5 ? row[5]?.value?.toString().trim() : null,
+            'notes':
+                row.length > 5 ? row[5]?.value?.toString().trim() : null,
           });
           timeImported++;
         }
@@ -350,11 +664,16 @@ class JournalHistoryScreen extends ConsumerWidget {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-                'Imported $journalsImported journals, $timeImported time entries'),
+            content: Text('Imported $journalsImported journals, '
+                '$timeImported time entries, '
+                '$reflImported reflections, '
+                '$studyImported study topics'),
           ),
         );
         ref.invalidate(journalListProvider);
+        ref.invalidate(journalEntryProvider);
+        ref.invalidate(studyTopicsProvider);
+        ref.invalidate(dueTopicsProvider);
       }
     } catch (e) {
       if (context.mounted) {
@@ -438,10 +757,14 @@ class _HistoryListState extends ConsumerState<_HistoryList> {
                     leading: CircleAvatar(
                       backgroundColor: hasEod
                           ? Theme.of(context).colorScheme.primary
-                          : Theme.of(context).colorScheme.surfaceContainerHighest,
+                          : Theme.of(context)
+                              .colorScheme
+                              .surfaceContainerHighest,
                       foregroundColor: hasEod
                           ? Theme.of(context).colorScheme.onPrimary
-                          : Theme.of(context).colorScheme.onSurfaceVariant,
+                          : Theme.of(context)
+                              .colorScheme
+                              .onSurfaceVariant,
                       child: Text(DateFormat('d').format(date)),
                     ),
                     title: Text(DateFormat('EEEE, MMM d').format(date)),
@@ -460,8 +783,7 @@ class _HistoryListState extends ConsumerState<_HistoryList> {
                               size: 14,
                               color: Theme.of(context).colorScheme.primary),
                           Text('$energy',
-                              style:
-                                  Theme.of(context).textTheme.bodySmall),
+                              style: Theme.of(context).textTheme.bodySmall),
                           const SizedBox(width: 8),
                         ],
                         if (hasEod)
@@ -513,7 +835,8 @@ class _MonthSelector extends StatelessWidget {
             icon: const Icon(Icons.chevron_right),
             onPressed: () {
               final next = DateTime(year, month + 1);
-              if (next.isBefore(DateTime.now().add(const Duration(days: 1)))) {
+              if (next.isBefore(
+                  DateTime.now().add(const Duration(days: 1)))) {
                 onChanged(next.year, next.month);
               }
             },

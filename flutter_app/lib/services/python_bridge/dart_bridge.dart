@@ -195,6 +195,8 @@ class DartBridge implements PythonBridge {
         return _markReview(db, data);
       case 'list_study_topics':
         return _listStudyTopics(db);
+      case 'list_pending_reviews':
+        return _listPendingReviews(db);
       case 'get_due_topics':
         return _getDueTopics(db, data);
       case 'get_study_topic_reviews':
@@ -229,6 +231,10 @@ class DartBridge implements PythonBridge {
         return _deleteReflection(db, data);
       case 'export_journals':
         return _exportJournals(db);
+      case 'export_reflections':
+        return _exportReflections(db);
+      case 'replace_reflections_for_date':
+        return _replaceReflectionsForDate(db, data);
       case 'get_stats':
         return {};
       case 'export_data':
@@ -320,9 +326,11 @@ class DartBridge implements PythonBridge {
       Database db, Map<String, dynamic> data) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     final entryDate = data['entry_date'] as String;
+    // Strip sub-table fields before inserting into journal_entries.
     final row = Map<String, dynamic>.from(data)
       ..remove('hourly_blocks')
       ..remove('todo_items')
+      ..remove('habit_completions')
       ..['created_at'] = now
       ..['updated_at'] = now;
 
@@ -347,10 +355,27 @@ class DartBridge implements PythonBridge {
         'journal_date': entryDate,
         'priority': item['priority'] ?? 'none',
         'text': item['text'],
-        'is_done': item['is_done'] == true ? 1 : 0,
+        'is_done': (item['is_done'] == true || item['is_done'] == 1) ? 1 : 0,
         'sort_order': i,
       });
     }
+
+    // Upsert habit completions when provided (e.g. from Excel import).
+    final habitList = (data['habit_completions'] as List? ?? [])
+        .cast<Map<String, dynamic>>();
+    for (final h in habitList) {
+      await db.rawInsert('''
+        INSERT INTO habit_completions(habit_key, completion_date, is_done)
+        VALUES (?,?,?)
+        ON CONFLICT(habit_key, completion_date)
+        DO UPDATE SET is_done=excluded.is_done
+      ''', [
+        h['habit_key'] as String,
+        entryDate,
+        (h['is_done'] == true || h['is_done'] == 1) ? 1 : 0,
+      ]);
+    }
+
     return {'entry_date': entryDate};
   }
 
@@ -394,6 +419,29 @@ class DartBridge implements PythonBridge {
   Future<Map<String, dynamic>> _deleteReflection(
       Database db, Map<String, dynamic> data) async {
     await db.delete('reflections', where: 'id=?', whereArgs: [data['id']]);
+    return {'ok': true};
+  }
+
+  Future<Map<String, dynamic>> _exportReflections(Database db) async {
+    final rows = await db.rawQuery(
+      'SELECT journal_date, content, created_at FROM reflections ORDER BY journal_date, created_at',
+    );
+    return {'items': rows.map((r) => Map<String, dynamic>.from(r)).toList()};
+  }
+
+  Future<Map<String, dynamic>> _replaceReflectionsForDate(
+      Database db, Map<String, dynamic> data) async {
+    final date = data['date'] as String;
+    final items = (data['items'] as List? ?? []).cast<Map>();
+    await db.delete('reflections', where: 'journal_date=?', whereArgs: [date]);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final item in items) {
+      await db.insert('reflections', {
+        'journal_date': date,
+        'content': item['content'] as String,
+        'created_at': item['created_at'] as int? ?? now,
+      });
+    }
     return {'ok': true};
   }
 
@@ -489,6 +537,18 @@ class DartBridge implements PythonBridge {
         whereArgs: [topicId],
         orderBy: 'scheduled_date');
     return {'items': rows};
+  }
+
+  Future<Map<String, dynamic>> _listPendingReviews(Database db) async {
+    final rows = await db.rawQuery('''
+      SELECT tr.id as review_id, tr.topic_id, tr.review_stage,
+             tr.scheduled_date, st.name
+      FROM topic_reviews tr
+      JOIN study_topics st ON st.id = tr.topic_id
+      WHERE tr.status = 'pending' AND st.is_active = 1
+      ORDER BY tr.scheduled_date
+    ''');
+    return {'items': rows.map((r) => Map<String, dynamic>.from(r)).toList()};
   }
 
   Future<Map<String, dynamic>> _addStudyTopic(
@@ -733,6 +793,11 @@ class DartBridge implements PythonBridge {
           whereArgs: [id]);
       return {'id': id};
     }
+    // Skip insert if an entry with the same start_time already exists (import dedup)
+    final dup = await db.query('time_entries',
+        columns: ['id'], where: 'start_time=?', whereArgs: [start], limit: 1);
+    if (dup.isNotEmpty) return {'id': dup.first['id'] as int};
+
     final newId = await db.insert('time_entries', {
       'task_name': data['task_name'],
       'category': data['category'],

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import '../../../services/notification/notification_service.dart';
 import '../../../services/python_bridge/python_bridge.dart';
 import '../providers/reminders_provider.dart';
 
@@ -53,6 +54,20 @@ class RemindersScreen extends ConsumerWidget {
                     Switch(
                       value: (r['is_enabled'] as int? ?? 1) == 1,
                       onChanged: (v) async {
+                        final id = r['id'] as int;
+                        if (v) {
+                          await NotificationService.scheduleRepeatingReminder(
+                            id: id,
+                            title: r['title'] as String? ?? '',
+                            message: r['message'] as String?,
+                            intervalHours:
+                                (r['interval_hours'] as num? ?? 2).toDouble(),
+                            startTime: r['start_time'] as String?,
+                            endTime: r['end_time'] as String?,
+                          );
+                        } else {
+                          await NotificationService.cancelReminder(id);
+                        }
                         final updated = Map<String, dynamic>.from(r)
                           ..['is_enabled'] = v ? 1 : 0;
                         final bridge =
@@ -206,20 +221,30 @@ class _ReminderEditSheetState extends ConsumerState<_ReminderEditSheet> {
   }
 
   Future<void> _save() async {
-    if (_titleCtrl.text.trim().isEmpty) return;
+    final title = _titleCtrl.text.trim();
+    if (title.isEmpty) return;
     setState(() => _saving = true);
     try {
       final bridge = await ref.read(pythonBridgeProvider.future);
-      await bridge.invoke(command: 'save_reminder', data: {
+      final result = await bridge.invoke(command: 'save_reminder', data: {
         if (widget.existing?['id'] != null) 'id': widget.existing!['id'],
-        'title': _titleCtrl.text.trim(),
+        'title': title,
         'message': _msgCtrl.text.trim().isEmpty ? null : _msgCtrl.text.trim(),
-        'interval_hours':
-            double.tryParse(_intervalCtrl.text.trim()) ?? 2.0,
+        'interval_hours': double.tryParse(_intervalCtrl.text.trim()) ?? 2.0,
         'is_enabled': true,
         'start_time': _startTime,
         'end_time': _endTime,
       });
+      final savedId = result['id'] as int;
+      // Wire up the OS notification so it actually fires.
+      await NotificationService.scheduleRepeatingReminder(
+        id: savedId,
+        title: title,
+        message: _msgCtrl.text.trim().isEmpty ? null : _msgCtrl.text.trim(),
+        intervalHours: double.tryParse(_intervalCtrl.text.trim()) ?? 2.0,
+        startTime: _startTime,
+        endTime: _endTime,
+      );
       widget.onSaved();
       if (mounted) Navigator.pop(context);
     } finally {
@@ -228,8 +253,10 @@ class _ReminderEditSheetState extends ConsumerState<_ReminderEditSheet> {
   }
 
   Future<void> _delete() async {
-    final id = widget.existing?['id'];
+    final id = widget.existing?['id'] as int?;
     if (id == null) return;
+    // Cancel the OS notification before removing from DB.
+    await NotificationService.cancelReminder(id);
     final bridge = await ref.read(pythonBridgeProvider.future);
     await bridge.invoke(command: 'delete_reminder', data: {'id': id});
     widget.onSaved();

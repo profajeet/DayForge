@@ -6,6 +6,7 @@ import '../../../core/router/route_names.dart';
 import '../../../core/theme/theme_provider.dart';
 import '../../../features/study/providers/study_provider.dart';
 import '../../../features/time_tracker/providers/timer_provider.dart';
+import '../../../services/app_lock/app_lock_provider.dart';
 import '../../../services/notification/notification_service.dart';
 import '../../../services/python_bridge/python_bridge.dart';
 
@@ -485,6 +486,7 @@ class _SettingsSheet extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final themeMode = ref.watch(appThemeModeProvider);
+    final lockEnabled = ref.watch(appLockEnabledProvider);
 
     return Padding(
       padding: const EdgeInsets.all(24),
@@ -499,6 +501,14 @@ class _SettingsSheet extends ConsumerWidget {
             value: themeMode == ThemeMode.dark,
             onChanged: (_) =>
                 ref.read(appThemeModeProvider.notifier).toggle(),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.lock_outline),
+            title: const Text('App Lock'),
+            subtitle: const Text('Require biometrics / PIN on launch'),
+            value: lockEnabled,
+            onChanged: (v) =>
+                ref.read(appLockEnabledProvider.notifier).setEnabled(v),
           ),
           const Divider(),
           ListTile(

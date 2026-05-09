@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
+import '../../../services/notification/notification_service.dart';
 import '../../../services/python_bridge/python_bridge.dart';
 import '../providers/study_provider.dart';
 
@@ -142,12 +143,38 @@ class _ReviewCard extends StatelessWidget {
   }
 
   Future<void> _markReview(BuildContext context, String action) async {
+    final topicId = item['topic_id'] as int? ?? 0;
+    final stage = item['review_stage'] as int? ?? 1;
+    final notifId = topicId * 100 + stage;
+    final topicName = item['name'] as String? ?? '';
+
     try {
       final bridge = await ref.read(pythonBridgeProvider.future);
-      await bridge.invoke(command: 'mark_review', data: {
+      final result = await bridge.invoke(command: 'mark_review', data: {
         'review_id': item['review_id'],
         'action': action,
       });
+
+      // Sync OS notifications with the new state.
+      if (action == 'done') {
+        await NotificationService.cancelById(notifId);
+      } else if (action == 'skip_today') {
+        await NotificationService.cancelById(notifId);
+        final nextStr = result['next_review_date'] as String?;
+        if (nextStr != null) {
+          await NotificationService.scheduleStudyReview(
+            id: notifId,
+            topicName: topicName,
+            scheduledDate: DateTime.parse(nextStr),
+          );
+        }
+      } else if (action == 'skip_all') {
+        // Cancel all stage notifications for this topic (up to 20 stages).
+        for (int s = 1; s <= 20; s++) {
+          await NotificationService.cancelById(topicId * 100 + s);
+        }
+      }
+
       ref.invalidate(dueTopicsProvider);
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -629,7 +656,7 @@ class _AddTopicSheetState extends ConsumerState<_AddTopicSheet> {
           .toList();
 
       final bridge = await ref.read(pythonBridgeProvider.future);
-      await bridge.invoke(command: 'add_study_topic', data: {
+      final result = await bridge.invoke(command: 'add_study_topic', data: {
         'name': _nameCtrl.text.trim(),
         'description': _descCtrl.text.trim().isEmpty
             ? null
@@ -637,6 +664,17 @@ class _AddTopicSheetState extends ConsumerState<_AddTopicSheet> {
         'started_date': DateTime.now().toIso8601String().substring(0, 10),
         'custom_intervals': intervals.isEmpty ? [3, 7, 15] : intervals,
       });
+      // Schedule a notification for each review date.
+      final topicId = result['id'] as int? ?? 0;
+      final reviewDates =
+          (result['review_dates'] as List? ?? []).cast<String>();
+      for (int i = 0; i < reviewDates.length; i++) {
+        await NotificationService.scheduleStudyReview(
+          id: topicId * 100 + (i + 1),
+          topicName: _nameCtrl.text.trim(),
+          scheduledDate: DateTime.parse(reviewDates[i]),
+        );
+      }
       widget.onAdded();
       if (mounted) Navigator.pop(context);
     } finally {
