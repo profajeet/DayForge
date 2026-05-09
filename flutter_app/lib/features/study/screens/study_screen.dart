@@ -155,25 +155,26 @@ class _ReviewCard extends StatelessWidget {
         'action': action,
       });
 
-      // Sync OS notifications with the new state.
-      if (action == 'done') {
-        await NotificationService.cancelById(notifId);
-      } else if (action == 'skip_today') {
-        await NotificationService.cancelById(notifId);
-        final nextStr = result['next_review_date'] as String?;
-        if (nextStr != null) {
-          await NotificationService.scheduleStudyReview(
-            id: notifId,
-            topicName: topicName,
-            scheduledDate: DateTime.parse(nextStr),
-          );
+      // Sync OS notifications — isolated so failures don't break the review.
+      try {
+        if (action == 'done') {
+          await NotificationService.cancelById(notifId);
+        } else if (action == 'skip_today') {
+          await NotificationService.cancelById(notifId);
+          final nextStr = result['next_review_date'] as String?;
+          if (nextStr != null) {
+            await NotificationService.scheduleStudyReview(
+              id: notifId,
+              topicName: topicName,
+              scheduledDate: DateTime.parse(nextStr),
+            );
+          }
+        } else if (action == 'skip_all') {
+          for (int s = 1; s <= 20; s++) {
+            await NotificationService.cancelById(topicId * 100 + s);
+          }
         }
-      } else if (action == 'skip_all') {
-        // Cancel all stage notifications for this topic (up to 20 stages).
-        for (int s = 1; s <= 20; s++) {
-          await NotificationService.cancelById(topicId * 100 + s);
-        }
-      }
+      } catch (_) {}
 
       ref.invalidate(dueTopicsProvider);
       if (context.mounted) {
@@ -222,26 +223,34 @@ class _AllTopics extends ConsumerWidget {
             final t = topics[i];
             final pending = t['pending_reviews'] as int? ?? 0;
             final started = t['started_date'] as String? ?? '';
-            return ListTile(
-              title: Text(t['name'] as String? ?? ''),
-              subtitle: Text(started.isNotEmpty
-                  ? 'Started ${DateFormat.yMMMd().format(DateTime.parse(started))}'
-                  : ''),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (pending > 0)
-                    Badge(
-                        label: Text('$pending'),
-                        child: const Icon(Icons.book_outlined))
-                  else
-                    const Icon(Icons.check_circle_outline,
-                        color: Colors.green),
-                  const SizedBox(width: 4),
-                  const Icon(Icons.chevron_right),
-                ],
+            final isActive = (t['is_active'] as int? ?? 1) == 1;
+            return Opacity(
+              opacity: isActive ? 1.0 : 0.55,
+              child: ListTile(
+                title: Text(t['name'] as String? ?? ''),
+                subtitle: Text(started.isNotEmpty
+                    ? 'Started ${DateFormat.yMMMd().format(DateTime.parse(started))}'
+                    : ''),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (!isActive)
+                      _StatusBadge(
+                          label: 'Archived',
+                          color: Theme.of(context).colorScheme.outline)
+                    else if (pending > 0)
+                      Badge(
+                          label: Text('$pending'),
+                          child: const Icon(Icons.book_outlined))
+                    else
+                      const Icon(Icons.check_circle_outline,
+                          color: Colors.green),
+                    const SizedBox(width: 4),
+                    const Icon(Icons.chevron_right),
+                  ],
+                ),
+                onTap: () => _showDetailSheet(context, ref, t),
               ),
-              onTap: () => _showDetailSheet(context, ref, t),
             );
           },
         );
@@ -411,6 +420,14 @@ class _TopicDetailSheetState extends ConsumerState<_TopicDetailSheet> {
                         value: '${_intervalsCtrl.text} days'),
                     _DetailRow(
                         label: 'Pending reviews', value: '$pending'),
+                    if ((widget.topic['is_active'] as int? ?? 1) == 0) ...[
+                      const SizedBox(height: 16),
+                      FilledButton.icon(
+                        icon: const Icon(Icons.refresh, size: 18),
+                        label: const Text('Reactivate Topic'),
+                        onPressed: _saving ? null : _reactivate,
+                      ),
+                    ],
                     const SizedBox(height: 20),
                     Text('Review Schedule',
                         style: Theme.of(context).textTheme.titleSmall),
@@ -445,10 +462,45 @@ class _TopicDetailSheetState extends ConsumerState<_TopicDetailSheet> {
         'custom_intervals': intervals.isEmpty ? [3, 7, 15] : intervals,
       });
       widget.onUpdated();
-      if (mounted) setState(() => _editing = false);
+      if (mounted) Navigator.pop(context);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
+  }
+
+  Future<void> _reactivate() async {
+    setState(() => _saving = true);
+    try {
+      final bridge = await ref.read(pythonBridgeProvider.future);
+      await bridge.invoke(command: 'update_study_topic', data: {
+        'id': widget.topic['id'],
+        'is_active': 1,
+      });
+      widget.onUpdated();
+      if (mounted) Navigator.pop(context);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+}
+
+class _StatusBadge extends StatelessWidget {
+  final String label;
+  final Color color;
+  const _StatusBadge({required this.label, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(label,
+          style: TextStyle(
+              fontSize: 11, color: color, fontWeight: FontWeight.w600)),
+    );
   }
 }
 
@@ -664,17 +716,20 @@ class _AddTopicSheetState extends ConsumerState<_AddTopicSheet> {
         'started_date': DateTime.now().toIso8601String().substring(0, 10),
         'custom_intervals': intervals.isEmpty ? [3, 7, 15] : intervals,
       });
-      // Schedule a notification for each review date.
-      final topicId = result['id'] as int? ?? 0;
-      final reviewDates =
-          (result['review_dates'] as List? ?? []).cast<String>();
-      for (int i = 0; i < reviewDates.length; i++) {
-        await NotificationService.scheduleStudyReview(
-          id: topicId * 100 + (i + 1),
-          topicName: _nameCtrl.text.trim(),
-          scheduledDate: DateTime.parse(reviewDates[i]),
-        );
-      }
+      // Schedule notifications — isolated so a device permission failure
+      // never prevents the topic from being saved and the sheet from closing.
+      try {
+        final topicId = result['id'] as int? ?? 0;
+        final reviewDates =
+            (result['review_dates'] as List? ?? []).cast<String>();
+        for (int i = 0; i < reviewDates.length; i++) {
+          await NotificationService.scheduleStudyReview(
+            id: topicId * 100 + (i + 1),
+            topicName: _nameCtrl.text.trim(),
+            scheduledDate: DateTime.parse(reviewDates[i]),
+          );
+        }
+      } catch (_) {}
       widget.onAdded();
       if (mounted) Navigator.pop(context);
     } finally {

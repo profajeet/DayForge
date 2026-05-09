@@ -236,9 +236,11 @@ class DartBridge implements PythonBridge {
       case 'replace_reflections_for_date':
         return _replaceReflectionsForDate(db, data);
       case 'get_stats':
-        return {};
+        return _getStats(db, data);
       case 'export_data':
         throw UnsupportedError('Use export_journals command instead.');
+      case 'clear_all_data':
+        return _clearAllData(db);
       default:
         throw ArgumentError('Unknown command: $command');
     }
@@ -496,7 +498,7 @@ class DartBridge implements PythonBridge {
 
   Future<Map<String, dynamic>> _listStudyTopics(Database db) async {
     final rows = await db.query('study_topics',
-        where: 'is_active=1', orderBy: 'created_at DESC');
+        orderBy: 'is_active DESC, created_at DESC');
     // Enrich with pending review count
     final enriched = <Map<String, dynamic>>[];
     for (final t in rows) {
@@ -594,6 +596,7 @@ class DartBridge implements PythonBridge {
     final updates = <String, dynamic>{};
     if (data.containsKey('name')) updates['name'] = data['name'];
     if (data.containsKey('description')) updates['description'] = data['description'];
+    if (data.containsKey('is_active')) updates['is_active'] = data['is_active'];
     if (data.containsKey('custom_intervals')) {
       final intervals = data['custom_intervals'];
       if (intervals is List) {
@@ -651,12 +654,7 @@ class DartBridge implements PythonBridge {
           where: 'topic_id=? AND status=?',
           whereArgs: [topicId, 'pending'],
         );
-        await db.update(
-          'study_topics',
-          {'is_active': 0},
-          where: 'id=?',
-          whereArgs: [topicId],
-        );
+        // Keep is_active=1 so the topic still shows in All Topics.
         return {'ok': true};
 
       default:
@@ -815,6 +813,191 @@ class DartBridge implements PythonBridge {
   Future<Map<String, dynamic>> _deleteTimeEntry(
       Database db, Map<String, dynamic> data) async {
     await db.delete('time_entries', where: 'id=?', whereArgs: [data['id']]);
+    return {'ok': true};
+  }
+
+  // ── Statistics ────────────────────────────────────────────────────────────
+
+  Future<Map<String, dynamic>> _getStats(
+      Database db, Map<String, dynamic> data) async {
+    final type = data['stat_type'] as String? ?? '';
+    switch (type) {
+      case 'habit_streaks':
+        return _habitStreaks(db);
+      case 'time_distribution':
+        return _timeDistribution(db, data);
+      case 'energy_trend':
+        return _energyTrend(db, data);
+      case 'todo_completion':
+        return _todoCompletion(db, data);
+      default:
+        return {};
+    }
+  }
+
+  Future<Map<String, dynamic>> _habitStreaks(Database db) async {
+    final defs = await db.query('habit_definitions',
+        where: 'is_active=1', orderBy: 'sort_order');
+    final result = <String, dynamic>{};
+
+    // Date-only "today" — no hour/min/sec component, so subsequent stepping
+    // never crosses a DST boundary or a sub-second drift.
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    String fmt(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-'
+        '${d.month.toString().padLeft(2, '0')}-'
+        '${d.day.toString().padLeft(2, '0')}';
+    final todayStr = fmt(today);
+
+    for (final def in defs) {
+      final key = def['key'] as String;
+      final label = def['label'] as String? ?? key;
+
+      final rows = await db.query('habit_completions',
+          columns: ['completion_date'],
+          where: 'habit_key=? AND is_done=1',
+          whereArgs: [key],
+          orderBy: 'completion_date DESC');
+
+      // Trim and take first 10 chars to defend against any historical rows
+      // that may have stored a full ISO timestamp instead of a date.
+      final doneDates = rows
+          .map((r) {
+            final raw = (r['completion_date'] as String?)?.trim() ?? '';
+            return raw.length >= 10 ? raw.substring(0, 10) : raw;
+          })
+          .where((s) => s.isNotEmpty)
+          .toSet();
+
+      // Current streak: walk back day-by-day from today (or yesterday if today
+      // not done — 1-day grace so logging in the evening isn't required).
+      int current = 0;
+      int offset = doneDates.contains(todayStr) ? 0 : 1;
+      while (true) {
+        final cursor = DateTime(today.year, today.month, today.day - offset);
+        if (doneDates.contains(fmt(cursor))) {
+          current++;
+          offset++;
+        } else {
+          break;
+        }
+      }
+
+      // Longest streak: scan ascending, count consecutive runs
+      final sorted = doneDates.toList()..sort();
+      int longest = 0;
+      int run = 0;
+      DateTime? prev;
+      for (final s in sorted) {
+        DateTime? d;
+        try {
+          d = DateTime.parse(s);
+        } catch (_) {
+          continue;
+        }
+        if (prev != null && d.difference(prev).inDays == 1) {
+          run++;
+        } else {
+          run = 1;
+        }
+        if (run > longest) longest = run;
+        prev = d;
+      }
+
+      // Most recent completion date (for the UI to show "Last: X days ago")
+      final mostRecent = sorted.isNotEmpty ? sorted.last : null;
+
+      result[key] = {
+        'label': label,
+        'current': current,
+        'longest': longest,
+        'total': doneDates.length,
+        'last_done': mostRecent,
+      };
+    }
+    return result;
+  }
+
+  Future<Map<String, dynamic>> _timeDistribution(
+      Database db, Map<String, dynamic> data) async {
+    final dateFrom = data['date_from'] as String?;
+    int? fromMs;
+    if (dateFrom != null && dateFrom.isNotEmpty) {
+      fromMs = DateTime.parse(dateFrom).millisecondsSinceEpoch;
+    }
+
+    final rows = fromMs != null
+        ? await db.rawQuery('''
+            SELECT COALESCE(NULLIF(category, ''), 'Uncategorized') AS category,
+                   SUM(COALESCE(duration_ms, 0)) AS total_ms
+            FROM time_entries
+            WHERE start_time >= ? AND end_time IS NOT NULL
+            GROUP BY category
+            ORDER BY total_ms DESC
+          ''', [fromMs])
+        : await db.rawQuery('''
+            SELECT COALESCE(NULLIF(category, ''), 'Uncategorized') AS category,
+                   SUM(COALESCE(duration_ms, 0)) AS total_ms
+            FROM time_entries
+            WHERE end_time IS NOT NULL
+            GROUP BY category
+            ORDER BY total_ms DESC
+          ''');
+
+    return {'distribution': rows};
+  }
+
+  Future<Map<String, dynamic>> _energyTrend(
+      Database db, Map<String, dynamic> data) async {
+    final days = (data['days'] as int?) ?? 30;
+    final cutoff = DateTime.now().subtract(Duration(days: days));
+    final cutoffStr = cutoff.toIso8601String().substring(0, 10);
+
+    final rows = await db.rawQuery('''
+      SELECT entry_date, energy_level
+      FROM journal_entries
+      WHERE entry_date >= ? AND energy_level IS NOT NULL
+      ORDER BY entry_date ASC
+    ''', [cutoffStr]);
+
+    return {'items': rows};
+  }
+
+  Future<Map<String, dynamic>> _todoCompletion(
+      Database db, Map<String, dynamic> data) async {
+    final days = (data['days'] as int?) ?? 30;
+    final cutoff = DateTime.now().subtract(Duration(days: days));
+    final cutoffStr = cutoff.toIso8601String().substring(0, 10);
+
+    final rows = await db.rawQuery('''
+      SELECT journal_date,
+             COUNT(*) AS total,
+             SUM(CASE WHEN is_done=1 THEN 1 ELSE 0 END) AS done
+      FROM todo_items
+      WHERE journal_date >= ?
+      GROUP BY journal_date
+      ORDER BY journal_date ASC
+    ''', [cutoffStr]);
+
+    return {'items': rows};
+  }
+
+  // ── Clear all user data ───────────────────────────────────────────────────
+
+  Future<Map<String, dynamic>> _clearAllData(Database db) async {
+    await db.transaction((txn) async {
+      // Child tables first to respect FK constraints
+      await txn.delete('habit_completions');
+      await txn.delete('todo_items');
+      await txn.delete('hourly_blocks');
+      await txn.delete('period_checkins');
+      await txn.delete('journal_entries');
+      await txn.delete('topic_reviews');
+      await txn.delete('study_topics');
+      await txn.delete('time_entries');
+      await txn.delete('reflections');
+    });
     return {'ok': true};
   }
 

@@ -39,50 +39,10 @@ class RemindersScreen extends ConsumerWidget {
             separatorBuilder: (_, __) => const Divider(height: 1),
             itemBuilder: (context, i) {
               final r = reminders[i];
-              final interval = r['interval_hours'] as num;
-              final intervalStr = interval == interval.toInt()
-                  ? '${interval.toInt()}h'
-                  : '${interval}h';
-              return ListTile(
-                leading: const Icon(Icons.notifications_outlined),
-                title: Text(r['title'] as String? ?? ''),
-                subtitle: Text('Every $intervalStr'
-                    '${r['start_time'] != null ? '  ·  ${r['start_time']} – ${r['end_time']}' : ''}'),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Switch(
-                      value: (r['is_enabled'] as int? ?? 1) == 1,
-                      onChanged: (v) async {
-                        final id = r['id'] as int;
-                        if (v) {
-                          await NotificationService.scheduleRepeatingReminder(
-                            id: id,
-                            title: r['title'] as String? ?? '',
-                            message: r['message'] as String?,
-                            intervalHours:
-                                (r['interval_hours'] as num? ?? 2).toDouble(),
-                            startTime: r['start_time'] as String?,
-                            endTime: r['end_time'] as String?,
-                          );
-                        } else {
-                          await NotificationService.cancelReminder(id);
-                        }
-                        final updated = Map<String, dynamic>.from(r)
-                          ..['is_enabled'] = v ? 1 : 0;
-                        final bridge =
-                            await ref.read(pythonBridgeProvider.future);
-                        await bridge.invoke(
-                            command: 'save_reminder', data: updated);
-                        ref.invalidate(remindersProvider);
-                      },
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.edit_outlined),
-                      onPressed: () => _showEditSheet(context, ref, r),
-                    ),
-                  ],
-                ),
+              return _ReminderTile(
+                key: ValueKey(r['id']),
+                reminder: r,
+                onEdit: () => _showEditSheet(context, ref, r),
               );
             },
           );
@@ -103,6 +63,150 @@ class RemindersScreen extends ConsumerWidget {
     );
   }
 }
+
+// ── Reminder tile with optimistic toggle ──────────────────────────────────
+
+class _ReminderTile extends ConsumerStatefulWidget {
+  final Map<String, dynamic> reminder;
+  final VoidCallback onEdit;
+
+  const _ReminderTile({super.key, required this.reminder, required this.onEdit});
+
+  @override
+  ConsumerState<_ReminderTile> createState() => _ReminderTileState();
+}
+
+class _ReminderTileState extends ConsumerState<_ReminderTile> {
+  late bool _enabled;
+
+  @override
+  void initState() {
+    super.initState();
+    _enabled = (widget.reminder['is_enabled'] as int? ?? 1) == 1;
+  }
+
+  @override
+  void didUpdateWidget(_ReminderTile old) {
+    super.didUpdateWidget(old);
+    if (old.reminder['is_enabled'] != widget.reminder['is_enabled']) {
+      _enabled = (widget.reminder['is_enabled'] as int? ?? 1) == 1;
+    }
+  }
+
+  Future<void> _toggle(bool v) async {
+    setState(() => _enabled = v);
+    final r = widget.reminder;
+    final id = r['id'] as int;
+    Map<String, dynamic>? scheduleResult;
+    try {
+      if (v) {
+        scheduleResult = await NotificationService.scheduleRepeatingReminder(
+          id: id,
+          title: r['title'] as String? ?? '',
+          message: r['message'] as String?,
+          intervalHours: (r['interval_hours'] as num? ?? 2).toDouble(),
+          startTime: r['start_time'] as String?,
+          endTime: r['end_time'] as String?,
+        );
+      } else {
+        await NotificationService.cancelReminder(id);
+      }
+    } catch (_) {}
+    try {
+      final updated = Map<String, dynamic>.from(r)..['is_enabled'] = v ? 1 : 0;
+      final bridge = await ref.read(pythonBridgeProvider.future);
+      await bridge.invoke(command: 'save_reminder', data: updated);
+    } catch (_) {
+      if (mounted) setState(() => _enabled = !v);
+      return;
+    }
+    if (v && mounted && scheduleResult != null) {
+      _showScheduleResult(scheduleResult);
+    }
+  }
+
+  void _showScheduleResult(Map<String, dynamic> result) {
+    final mode = result['mode'] as String? ?? 'failed';
+    final scheduled = result['scheduled'] as int? ?? 0;
+    final firstAt = result['firstAt'] as DateTime?;
+    final error = result['error'] as String?;
+
+    String msg;
+    Color? bg;
+    if (mode == 'failed' || scheduled == 0) {
+      msg = 'Reminder enabled, but no notifications could be scheduled.'
+          '${error != null ? '\n$error' : ''}'
+          '\nGrant "Alarms & reminders" in app settings.';
+      bg = Colors.red.shade700;
+    } else if (mode == 'inexact') {
+      msg = 'Scheduled $scheduled (inexact mode — may be delayed by Doze). '
+          'Enable "Alarms & reminders" in app settings for exact firing.';
+      bg = Colors.orange.shade800;
+    } else {
+      final whenStr = firstAt != null
+          ? '${firstAt.hour.toString().padLeft(2, '0')}:${firstAt.minute.toString().padLeft(2, '0')}'
+          : 'soon';
+      msg = 'Scheduled. First notification at $whenStr.';
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: bg,
+        duration: const Duration(seconds: 6),
+      ),
+    );
+  }
+
+  Future<void> _testNow() async {
+    final result = await NotificationService.scheduleTestInSeconds(30);
+    if (!mounted) return;
+    final mode = result['mode'] as String? ?? 'failed';
+    final error = result['error'] as String?;
+    final msg = mode == 'failed'
+        ? 'Test scheduling failed.${error != null ? "\n$error" : ""}'
+        : mode == 'inexact'
+            ? 'Test scheduled (inexact). May fire in 1–15 min.'
+            : 'Test scheduled. Should fire in 30 seconds.';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: mode == 'failed' ? Colors.red.shade700 : null,
+        duration: const Duration(seconds: 5),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = widget.reminder;
+    final interval = r['interval_hours'] as num;
+    final intervalStr =
+        interval == interval.toInt() ? '${interval.toInt()}h' : '${interval}h';
+    return ListTile(
+      leading: const Icon(Icons.notifications_outlined),
+      title: Text(r['title'] as String? ?? ''),
+      subtitle: Text('Every $intervalStr'
+          '${r['start_time'] != null ? '  ·  ${r['start_time']} – ${r['end_time']}' : ''}'),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            tooltip: 'Send a test notification 30s from now',
+            icon: const Icon(Icons.science_outlined),
+            onPressed: _testNow,
+          ),
+          Switch(value: _enabled, onChanged: _toggle),
+          IconButton(
+            icon: const Icon(Icons.edit_outlined),
+            onPressed: widget.onEdit,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ── Edit / create sheet ───────────────────────────────────────────────────
 
 class _ReminderEditSheet extends ConsumerStatefulWidget {
   final Map<String, dynamic>? existing;
@@ -236,15 +340,18 @@ class _ReminderEditSheetState extends ConsumerState<_ReminderEditSheet> {
         'end_time': _endTime,
       });
       final savedId = result['id'] as int;
-      // Wire up the OS notification so it actually fires.
-      await NotificationService.scheduleRepeatingReminder(
-        id: savedId,
-        title: title,
-        message: _msgCtrl.text.trim().isEmpty ? null : _msgCtrl.text.trim(),
-        intervalHours: double.tryParse(_intervalCtrl.text.trim()) ?? 2.0,
-        startTime: _startTime,
-        endTime: _endTime,
-      );
+      // Schedule OS notification — isolated so a permission/timezone failure
+      // on real devices never prevents the DB save from completing.
+      try {
+        await NotificationService.scheduleRepeatingReminder(
+          id: savedId,
+          title: title,
+          message: _msgCtrl.text.trim().isEmpty ? null : _msgCtrl.text.trim(),
+          intervalHours: double.tryParse(_intervalCtrl.text.trim()) ?? 2.0,
+          startTime: _startTime,
+          endTime: _endTime,
+        );
+      } catch (_) {}
       widget.onSaved();
       if (mounted) Navigator.pop(context);
     } finally {
@@ -255,8 +362,9 @@ class _ReminderEditSheetState extends ConsumerState<_ReminderEditSheet> {
   Future<void> _delete() async {
     final id = widget.existing?['id'] as int?;
     if (id == null) return;
-    // Cancel the OS notification before removing from DB.
-    await NotificationService.cancelReminder(id);
+    try {
+      await NotificationService.cancelReminder(id);
+    } catch (_) {}
     final bridge = await ref.read(pythonBridgeProvider.future);
     await bridge.invoke(command: 'delete_reminder', data: {'id': id});
     widget.onSaved();

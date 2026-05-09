@@ -50,6 +50,37 @@ Uint8List _decryptBytes(Uint8List data, String password) {
   return Uint8List.fromList(decrypted);
 }
 
+// ── Import mode dialog ────────────────────────────────────────────────────────
+
+enum _ImportMode { merge, replaceAll }
+
+Future<_ImportMode?> _showImportModeDialog(BuildContext context) {
+  return showDialog<_ImportMode>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Import Mode'),
+      content: const Text(
+        'How should the imported data be applied?',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('Cancel'),
+        ),
+        OutlinedButton(
+          onPressed: () => Navigator.pop(ctx, _ImportMode.merge),
+          child: const Text('Merge / Append'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: Colors.red),
+          onPressed: () => Navigator.pop(ctx, _ImportMode.replaceAll),
+          child: const Text('Replace All ⚠️'),
+        ),
+      ],
+    ),
+  );
+}
+
 // ── Password dialog ───────────────────────────────────────────────────────────
 
 Future<String?> _showPasswordDialog(
@@ -451,8 +482,16 @@ class JournalHistoryScreen extends ConsumerWidget {
         }
       }
 
+      if (!context.mounted) return;
+      final importMode = await _showImportModeDialog(context);
+      if (importMode == null) return; // cancelled
+
       final excel = Excel.decodeBytes(bytes);
       final bridge = await ref.read(pythonBridgeProvider.future);
+
+      if (importMode == _ImportMode.replaceAll) {
+        await bridge.invoke(command: 'clear_all_data', data: {});
+      }
 
       int journalsImported = 0;
       int timeImported = 0;

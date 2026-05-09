@@ -1,17 +1,44 @@
-# my_tracker
+# DayForge — Flutter App
 
-A new Flutter project.
+This directory contains the Flutter frontend for DayForge.
 
-## Getting Started
+See the [root README](../README.md) for full project documentation, architecture details, and setup instructions.
 
-This project is a starting point for a Flutter application.
+## Quick start
 
-A few resources to get you started if this is your first Flutter project:
+```bash
+flutter pub get
+flutter run          # Android/iOS — DartBridge, no Python needed
+flutter run -d macos # macOS — requires Python backend running
+```
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+## Key directories
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+| Path | Contents |
+|---|---|
+| `lib/core/` | Router (go_router), theme (Material 3) |
+| `lib/services/python_bridge/` | `PythonBridge` interface, `DartBridge` (mobile), `ProcessBridge` (desktop) |
+| `lib/services/notification/` | `NotificationService` + boot provider |
+| `lib/services/app_lock/` | Biometric lock provider |
+| `lib/features/dashboard/` | Home screen, notification status panel, settings sheet |
+| `lib/features/journal/` | Daily / Reflection / Todo tabs, history, export/import |
+| `lib/features/time_tracker/` | Timer, entries list, reports |
+| `lib/features/study/` | Spaced-repetition tracker |
+| `lib/features/reminders/` | Custom repeating reminders |
+| `lib/features/statistics/` | Charts and habit streaks |
+
+## Building for release
+
+```bash
+# Android APK
+flutter build apk --release
+
+# Android App Bundle (for Play Store)
+flutter build appbundle --release
+
+# iOS (requires Xcode)
+flutter build ios --release
+
+# macOS
+flutter build macos --release
+```

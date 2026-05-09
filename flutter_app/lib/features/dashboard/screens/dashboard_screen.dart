@@ -4,6 +4,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
 import '../../../core/router/route_names.dart';
 import '../../../core/theme/theme_provider.dart';
+import '../../../features/journal/providers/journal_provider.dart';
 import '../../../features/study/providers/study_provider.dart';
 import '../../../features/time_tracker/providers/timer_provider.dart';
 import '../../../services/app_lock/app_lock_provider.dart';
@@ -11,7 +12,8 @@ import '../../../services/notification/notification_service.dart';
 import '../../../services/python_bridge/python_bridge.dart';
 
 // Provider that loads today's todo items directly from the DB
-final _todayTodosProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
+final _todayTodosProvider = FutureProvider.autoDispose<List<Map<String, dynamic>>>((ref) async {
+  ref.watch(dataChangeProvider); // re-run whenever a todo is toggled/added/removed
   final bridge = await ref.watch(pythonBridgeProvider.future);
   final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
   final result = await bridge.invoke(
@@ -480,27 +482,69 @@ class _GridCard extends StatelessWidget {
   }
 }
 
-class _SettingsSheet extends ConsumerWidget {
+class _SettingsSheet extends ConsumerStatefulWidget {
   const _SettingsSheet();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_SettingsSheet> createState() => _SettingsSheetState();
+}
+
+class _SettingsSheetState extends ConsumerState<_SettingsSheet> {
+  Map<String, bool> _permStatus = {};
+  bool _loadingPerms = true;
+  bool _testSent = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPermissions();
+  }
+
+  Future<void> _loadPermissions() async {
+    final status = await NotificationService.checkPermissionStatus();
+    if (mounted) setState(() { _permStatus = status; _loadingPerms = false; });
+  }
+
+  Future<void> _requestAll() async {
+    setState(() => _loadingPerms = true);
+    await NotificationService.requestPermissions();
+    await _loadPermissions();
+  }
+
+  Future<void> _sendTest() async {
+    await NotificationService.sendTestNotification();
+    if (mounted) setState(() => _testSent = true);
+    await Future.delayed(const Duration(seconds: 3));
+    if (mounted) setState(() => _testSent = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final themeMode = ref.watch(appThemeModeProvider);
     final lockEnabled = ref.watch(appLockEnabledProvider);
 
-    return Padding(
-      padding: const EdgeInsets.all(24),
+    final notifOk  = _permStatus['notifications'] ?? true;
+    final alarmOk  = _permStatus['exactAlarm'] ?? true;
+    final battOk   = _permStatus['batteryOptimization'] ?? true;
+    final allOk    = notifOk && alarmOk && battOk;
+
+    return SingleChildScrollView(
+      padding: EdgeInsets.only(
+        left: 24, right: 24, top: 24,
+        bottom: MediaQuery.viewInsetsOf(context).bottom + 24,
+      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('Settings', style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: 16),
+
+          // ── Appearance ──────────────────────────────────────────────────
           SwitchListTile(
             title: const Text('Dark Mode'),
             value: themeMode == ThemeMode.dark,
-            onChanged: (_) =>
-                ref.read(appThemeModeProvider.notifier).toggle(),
+            onChanged: (_) => ref.read(appThemeModeProvider.notifier).toggle(),
           ),
           SwitchListTile(
             secondary: const Icon(Icons.lock_outline),
@@ -511,6 +555,74 @@ class _SettingsSheet extends ConsumerWidget {
                 ref.read(appLockEnabledProvider.notifier).setEnabled(v),
           ),
           const Divider(),
+
+          // ── Notifications ───────────────────────────────────────────────
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Row(
+              children: [
+                Icon(
+                  allOk ? Icons.notifications_active_outlined
+                        : Icons.notifications_off_outlined,
+                  size: 20,
+                  color: allOk
+                      ? Theme.of(context).colorScheme.primary
+                      : Theme.of(context).colorScheme.error,
+                ),
+                const SizedBox(width: 10),
+                Text('Notifications',
+                    style: Theme.of(context).textTheme.titleSmall),
+              ],
+            ),
+          ),
+
+          if (_loadingPerms)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: LinearProgressIndicator(),
+            )
+          else ...[
+            _PermRow(
+              label: 'Allow notifications',
+              granted: notifOk,
+            ),
+            _PermRow(
+              label: 'Exact alarm scheduling',
+              granted: alarmOk,
+            ),
+            _PermRow(
+              label: 'Battery optimisation exempt',
+              subtitle: 'Required on Samsung / Xiaomi / Huawei',
+              granted: battOk,
+            ),
+            const SizedBox(height: 10),
+            if (!allOk)
+              FilledButton.icon(
+                icon: const Icon(Icons.verified_user_outlined, size: 18),
+                label: const Text('Grant Missing Permissions'),
+                onPressed: _requestAll,
+              ),
+            if (!allOk) const SizedBox(height: 6),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.settings_outlined, size: 18),
+              label: const Text('Open Notification Settings'),
+              onPressed: NotificationService.openNotificationSettings,
+            ),
+            const SizedBox(height: 6),
+            OutlinedButton.icon(
+              icon: Icon(
+                _testSent ? Icons.check_circle_outline : Icons.send_outlined,
+                size: 18,
+                color: _testSent ? Colors.green : null,
+              ),
+              label: Text(_testSent ? 'Test sent — check your bar!' : 'Send Test Notification'),
+              onPressed: _testSent ? null : _sendTest,
+            ),
+          ],
+
+          const Divider(),
+
+          // ── Other ───────────────────────────────────────────────────────
           ListTile(
             leading: const Icon(Icons.cloud_upload_outlined),
             title: const Text('Google Drive Sync'),
@@ -519,22 +631,45 @@ class _SettingsSheet extends ConsumerWidget {
               Navigator.pop(context);
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(
-                    content: Text(
-                        'Sign in with Google from the sync screen (coming soon)')),
+                    content: Text('Coming soon')),
               );
             },
           ),
-          ListTile(
-            leading: const Icon(Icons.notifications_outlined),
-            title: const Text('Notification Permissions'),
-            onTap: () async {
-              await NotificationService.requestPermissions();
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Permissions requested')),
-                );
-              }
-            },
+        ],
+      ),
+    );
+  }
+}
+
+class _PermRow extends StatelessWidget {
+  final String label;
+  final String? subtitle;
+  final bool granted;
+  const _PermRow({required this.label, required this.granted, this.subtitle});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        children: [
+          Icon(
+            granted ? Icons.check_circle_outline : Icons.cancel_outlined,
+            size: 16,
+            color: granted ? Colors.green : Theme.of(context).colorScheme.error,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: Theme.of(context).textTheme.bodySmall),
+                if (subtitle != null)
+                  Text(subtitle!,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: Theme.of(context).colorScheme.outline)),
+              ],
+            ),
           ),
         ],
       ),

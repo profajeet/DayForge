@@ -3,6 +3,9 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../providers/journal_provider.dart';
 import '../models/journal_models.dart';
 
+void _notifyDataChange(WidgetRef ref) =>
+    ref.read(dataChangeProvider.notifier).state++;
+
 class TodoTab extends ConsumerStatefulWidget {
   final String date;
   const TodoTab({super.key, required this.date});
@@ -89,7 +92,10 @@ class _TodoTabState extends ConsumerState<TodoTab> {
                     return Dismissible(
                       key: ValueKey('todo_${widget.date}_$i'),
                       direction: DismissDirection.endToStart,
-                      onDismissed: (_) => notifier.removeTodo(i),
+                      onDismissed: (_) {
+                        notifier.removeTodo(i);
+                        _notifyDataChange(ref);
+                      },
                       background: Container(
                         color: Colors.red,
                         alignment: Alignment.centerRight,
@@ -99,7 +105,10 @@ class _TodoTabState extends ConsumerState<TodoTab> {
                       child: ListTile(
                         leading: Checkbox(
                           value: item.isDone,
-                          onChanged: (_) => notifier.toggleTodo(i),
+                          onChanged: (_) {
+                            notifier.toggleTodo(i);
+                            _notifyDataChange(ref);
+                          },
                         ),
                         title: Text(
                           item.text,
@@ -118,7 +127,10 @@ class _TodoTabState extends ConsumerState<TodoTab> {
                               color: Theme.of(context).colorScheme.outline,
                               visualDensity: VisualDensity.compact,
                               tooltip: 'Delete task',
-                              onPressed: () => notifier.removeTodo(i),
+                              onPressed: () {
+                                notifier.removeTodo(i);
+                                _notifyDataChange(ref);
+                              },
                             ),
                           ],
                         ),
@@ -135,6 +147,7 @@ class _TodoTabState extends ConsumerState<TodoTab> {
     final text = _controller.text.trim();
     if (text.isEmpty) return;
     notifier.addTodo(text, _selectedPriority);
+    _notifyDataChange(ref);
     _controller.clear();
   }
 }

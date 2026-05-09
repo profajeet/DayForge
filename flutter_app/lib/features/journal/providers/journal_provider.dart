@@ -1,6 +1,12 @@
+import 'dart:async';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../../../services/python_bridge/python_bridge.dart';
 import '../models/journal_models.dart';
+
+// ── Global data-change signal ─────────────────────────────────────────────
+// Increment this whenever todo/journal data changes so dashboard providers
+// that watch it will automatically re-run their DB query.
+final dataChangeProvider = StateProvider<int>((ref) => 0);
 
 // ── Period definitions ────────────────────────────────────────────────────
 
@@ -70,8 +76,29 @@ final journalEntryProvider =
 
 class JournalDraftNotifier extends StateNotifier<JournalDraft> {
   final PythonBridge _bridge;
+  Timer? _autoSaveTimer;
 
-  JournalDraftNotifier(this._bridge, JournalDraft initial) : super(initial);
+  JournalDraftNotifier(this._bridge, JournalDraft initial) : super(initial) {
+    addListener((_) => _scheduleAutoSave(), fireImmediately: false);
+  }
+
+  void _scheduleAutoSave() {
+    _autoSaveTimer?.cancel();
+    _autoSaveTimer = Timer(const Duration(seconds: 3), () async {
+      try {
+        await save();
+      } catch (_) {}
+    });
+  }
+
+  @override
+  void dispose() {
+    _autoSaveTimer?.cancel();
+    // Fire-and-forget final save so any pending changes are persisted
+    // even when the user navigates away before the 3-second debounce fires.
+    _bridge.invoke(command: 'save_journal', data: state.toMap());
+    super.dispose();
+  }
 
   void update(JournalDraft Function(JournalDraft) updater) {
     state = updater(state);
@@ -123,6 +150,9 @@ class JournalDraftNotifier extends StateNotifier<JournalDraft> {
     final todos = List<TodoItem>.from(state.todoItems);
     todos[index].isDone = !todos[index].isDone;
     state = _copy(todoItems: todos);
+    // Save immediately so dashboard reflects the change without waiting for debounce.
+    _autoSaveTimer?.cancel();
+    _bridge.invoke(command: 'save_journal', data: state.toMap());
   }
 
   void removeTodo(int index) {

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../../services/notification/notification_service.dart';
 
 class ActiveTimer {
   final int entryId;
@@ -44,20 +45,23 @@ class TimerNotifier extends StateNotifier<ActiveTimer?> {
     final startMs = prefs.getInt(_keyStart);
     final task = prefs.getString(_keyTask);
     if (id != null && startMs != null && task != null) {
+      final category = prefs.getString(_keyCat);
       state = ActiveTimer(
         entryId: id,
         startTime: DateTime.fromMillisecondsSinceEpoch(startMs),
         taskName: task,
-        category: prefs.getString(_keyCat),
+        category: category,
       );
       _startTick();
+      try {
+        await NotificationService.showTimerNotification(task, category);
+      } catch (_) {}
     }
   }
 
   void _startTick() {
     _ticker?.cancel();
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      // Force rebuild by creating a new object with same data
       if (state != null) {
         state = ActiveTimer(
           entryId: state!.entryId,
@@ -65,6 +69,13 @@ class TimerNotifier extends StateNotifier<ActiveTimer?> {
           taskName: state!.taskName,
           category: state!.category,
         );
+        final s = state;
+        if (s != null) {
+          NotificationService.showTimerNotification(
+            s.taskName, s.category,
+            elapsed: s.elapsedFormatted,
+          ).catchError((_) {});
+        }
       }
     });
   }
@@ -82,6 +93,9 @@ class TimerNotifier extends StateNotifier<ActiveTimer?> {
       category: category,
     );
     _startTick();
+    try {
+      await NotificationService.showTimerNotification(taskName, category);
+    } catch (_) {}
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_keyId, entryId);
     await prefs.setInt(_keyStart, startTime.millisecondsSinceEpoch);
@@ -96,6 +110,9 @@ class TimerNotifier extends StateNotifier<ActiveTimer?> {
   Future<void> stop() async {
     _ticker?.cancel();
     state = null;
+    try {
+      await NotificationService.cancelTimerNotification();
+    } catch (_) {}
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_keyId);
     await prefs.remove(_keyStart);

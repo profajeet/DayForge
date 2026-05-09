@@ -3,7 +3,14 @@
     <uses-permission android:name="android.permission.USE_FINGERPRINT"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
+    <!-- Auto-granted on Android 13+ (API 33+); no user interaction required.
+         Ensures zonedSchedule / alarmClock mode fires even if the user has not
+         manually enabled "Alarms & reminders" in system settings. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- Exempt from battery optimisation so Doze / OEM power managers
+         do not delay or kill scheduled alarm notifications. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <application
         android:label="DayForge"
         android:name="${applicationName}"
