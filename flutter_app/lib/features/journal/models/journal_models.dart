@@ -1,3 +1,59 @@
+class PeriodDefinition {
+  final int id;
+  String name;
+  String startTime; // HH:MM
+  String endTime;   // HH:MM
+  bool isActive;
+
+  PeriodDefinition({
+    required this.id,
+    required this.name,
+    required this.startTime,
+    required this.endTime,
+    this.isActive = true,
+  });
+
+  factory PeriodDefinition.fromMap(Map<String, dynamic> m) => PeriodDefinition(
+        id: (m['id'] as num?)?.toInt() ?? 0,
+        name: m['name'] as String? ?? '',
+        startTime: m['start_time'] as String? ?? '09:00',
+        endTime: m['end_time'] as String? ?? '17:00',
+        isActive: (m['is_active'] as int? ?? 1) == 1,
+      );
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'name': name,
+        'start_time': startTime,
+        'end_time': endTime,
+        'is_active': isActive ? 1 : 0,
+      };
+}
+
+class PeriodCheckin {
+  final String journalDate;
+  final String periodName;
+  String whatDone;
+
+  PeriodCheckin({
+    required this.journalDate,
+    required this.periodName,
+    this.whatDone = '',
+  });
+
+  factory PeriodCheckin.fromMap(Map<String, dynamic> m) => PeriodCheckin(
+        journalDate: m['journal_date'] as String? ?? '',
+        periodName: m['period_name'] as String? ?? '',
+        whatDone: m['what_done'] as String? ?? '',
+      );
+
+  Map<String, dynamic> toMap() => {
+        'journal_date': journalDate,
+        'period_name': periodName,
+        'what_done': whatDone,
+      };
+}
+
 class HabitDefinition {
   final String key;
   final String label;

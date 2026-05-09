@@ -13,7 +13,7 @@ class TodoTab extends ConsumerStatefulWidget {
 
 class _TodoTabState extends ConsumerState<TodoTab> {
   final _controller = TextEditingController();
-  String _selectedPriority = 'p1';
+  String _selectedPriority = 'none';
 
   @override
   void dispose() {
@@ -24,31 +24,43 @@ class _TodoTabState extends ConsumerState<TodoTab> {
   @override
   Widget build(BuildContext context) {
     final draft = ref.watch(journalDraftProvider(widget.date));
-    final notifier =
-        ref.read(journalDraftProvider(widget.date).notifier);
+    final notifier = ref.read(journalDraftProvider(widget.date).notifier);
 
     return Column(
       children: [
-        // Add item row
+        // Priority selector row
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
           child: Row(
             children: [
+              Text('Priority:',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.outline)),
+              const SizedBox(width: 8),
               _PriorityChip(
                 selected: _selectedPriority,
                 onChanged: (v) => setState(() => _selectedPriority = v),
               ),
-              const SizedBox(width: 8),
+            ],
+          ),
+        ),
+        // Task input row
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
+          child: Row(
+            children: [
               Expanded(
                 child: TextField(
                   controller: _controller,
                   decoration: const InputDecoration(
                     hintText: 'Add a task…',
                     isDense: true,
+                    border: OutlineInputBorder(),
                   ),
                   onSubmitted: (_) => _addItem(notifier),
                 ),
               ),
+              const SizedBox(width: 4),
               IconButton(
                 icon: const Icon(Icons.add_circle_outline),
                 onPressed: () => _addItem(notifier),
@@ -61,14 +73,12 @@ class _TodoTabState extends ConsumerState<TodoTab> {
         // Todo list
         Expanded(
           child: draft.todoItems.isEmpty
-              ? const Center(
-                  child: Text('No tasks yet. Add one above.'))
+              ? const Center(child: Text('No tasks yet. Add one above.'))
               : ReorderableListView.builder(
                   padding: const EdgeInsets.only(bottom: 80),
                   itemCount: draft.todoItems.length,
                   onReorder: (oldIndex, newIndex) {
-                    final todos =
-                        List<TodoItem>.from(draft.todoItems);
+                    final todos = List<TodoItem>.from(draft.todoItems);
                     if (newIndex > oldIndex) newIndex--;
                     final item = todos.removeAt(oldIndex);
                     todos.insert(newIndex, item);
@@ -98,7 +108,9 @@ class _TodoTabState extends ConsumerState<TodoTab> {
                                   decoration: TextDecoration.lineThrough)
                               : null,
                         ),
-                        trailing: _PriorityBadge(priority: item.priority),
+                        trailing: item.priority == 'none'
+                            ? null
+                            : _PriorityBadge(priority: item.priority),
                       ),
                     );
                   },
@@ -119,21 +131,20 @@ class _TodoTabState extends ConsumerState<TodoTab> {
 class _PriorityChip extends StatelessWidget {
   final String selected;
   final void Function(String) onChanged;
-  const _PriorityChip(
-      {required this.selected, required this.onChanged});
+  const _PriorityChip({required this.selected, required this.onChanged});
 
   @override
   Widget build(BuildContext context) {
     return SegmentedButton<String>(
       segments: const [
+        ButtonSegment(value: 'none', label: Text('—')),
         ButtonSegment(value: 'p1', label: Text('P1')),
         ButtonSegment(value: 'p2', label: Text('P2')),
         ButtonSegment(value: 'p3', label: Text('P3')),
       ],
       selected: {selected},
       onSelectionChanged: (s) => onChanged(s.first),
-      style: const ButtonStyle(
-          visualDensity: VisualDensity.compact),
+      style: const ButtonStyle(visualDensity: VisualDensity.compact),
     );
   }
 }
@@ -150,18 +161,17 @@ class _PriorityBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final color = _colors[priority] ?? Colors.grey;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       decoration: BoxDecoration(
-        color: (_colors[priority] ?? Colors.grey).withValues(alpha: 0.15),
+        color: color.withValues(alpha: 0.15),
         borderRadius: BorderRadius.circular(4),
       ),
       child: Text(
         priority.toUpperCase(),
         style: TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.bold,
-            color: _colors[priority] ?? Colors.grey),
+            fontSize: 11, fontWeight: FontWeight.bold, color: color),
       ),
     );
   }

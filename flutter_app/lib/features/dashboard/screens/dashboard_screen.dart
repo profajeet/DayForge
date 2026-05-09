@@ -9,6 +9,16 @@ import '../../../features/time_tracker/providers/timer_provider.dart';
 import '../../../services/notification/notification_service.dart';
 import '../../../services/python_bridge/python_bridge.dart';
 
+// Provider that loads today's todo items directly from the DB
+final _todayTodosProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
+  final bridge = await ref.watch(pythonBridgeProvider.future);
+  final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
+  final result = await bridge.invoke(
+      command: 'get_todos_for_date', data: {'date': today});
+  final items = result['items'] as List? ?? [];
+  return items.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+});
+
 class DashboardScreen extends ConsumerWidget {
   const DashboardScreen({super.key});
 
@@ -19,6 +29,7 @@ class DashboardScreen extends ConsumerWidget {
     final timer = ref.watch(timerProvider);
     final dueAsync = ref.watch(dueTopicsProvider);
     final bridgeAsync = ref.watch(pythonBridgeProvider);
+    final todosAsync = ref.watch(_todayTodosProvider);
 
     return Scaffold(
       appBar: AppBar(
@@ -47,12 +58,12 @@ class DashboardScreen extends ConsumerWidget {
             error: (e, _) =>
                 _StatusChip(ok: false, label: 'Backend error: $e'),
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 20),
 
-          // Active timer card (shown when timer is running)
+          // Active timer card
           if (timer != null) ...[
             _ActiveTimerCard(timer: timer),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
           ],
 
           // Study reviews due
@@ -60,7 +71,8 @@ class DashboardScreen extends ConsumerWidget {
             data: (items) => items.isNotEmpty
                 ? _AlertCard(
                     icon: Icons.school_outlined,
-                    title: '${items.length} study review${items.length == 1 ? '' : 's'} due today',
+                    title:
+                        '${items.length} study review${items.length == 1 ? '' : 's'} due today',
                     color: Theme.of(context).colorScheme.tertiary,
                     onTap: () => context.go(Routes.study),
                   )
@@ -70,11 +82,27 @@ class DashboardScreen extends ConsumerWidget {
           ),
           const SizedBox(height: 8),
 
+          // Today's todos
+          todosAsync.when(
+            data: (todos) {
+              final pending =
+                  todos.where((t) => (t['is_done'] as int? ?? 0) == 0).toList();
+              if (pending.isEmpty) return const SizedBox.shrink();
+              return _TodayTodosCard(
+                todos: pending,
+                today: today,
+                onTap: () => context.go('${Routes.journal}/$today'),
+              );
+            },
+            loading: () => const SizedBox.shrink(),
+            error: (_, __) => const SizedBox.shrink(),
+          ),
+          const SizedBox(height: 8),
+
           // Quick actions
           Text('Quick Actions',
               style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 10),
-
           _ActionGrid(today: today),
           const SizedBox(height: 24),
 
@@ -103,8 +131,101 @@ class DashboardScreen extends ConsumerWidget {
   }
 }
 
+// ── Today's Todos card ────────────────────────────────────────────────────────
+
+class _TodayTodosCard extends StatelessWidget {
+  final List<Map<String, dynamic>> todos;
+  final String today;
+  final VoidCallback onTap;
+
+  const _TodayTodosCard({
+    required this.todos,
+    required this.today,
+    required this.onTap,
+  });
+
+  static const _priorityColors = {
+    'p1': Colors.red,
+    'p2': Colors.orange,
+    'p3': Colors.blue,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    // Show at most 5 items on the dashboard
+    final displayed = todos.take(5).toList();
+    final overflow = todos.length - displayed.length;
+
+    return Card(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(children: [
+                Icon(Icons.checklist_outlined,
+                    size: 18,
+                    color: Theme.of(context).colorScheme.primary),
+                const SizedBox(width: 6),
+                Text(
+                  'Today\'s Tasks (${todos.length} pending)',
+                  style: Theme.of(context)
+                      .textTheme
+                      .titleSmall
+                      ?.copyWith(fontWeight: FontWeight.bold),
+                ),
+                const Spacer(),
+                const Icon(Icons.chevron_right, size: 18),
+              ]),
+              const SizedBox(height: 8),
+              ...displayed.map((t) {
+                final priority = t['priority'] as String? ?? 'none';
+                final color = _priorityColors[priority];
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Row(children: [
+                    if (color != null) ...[
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                            color: color, shape: BoxShape.circle),
+                      ),
+                      const SizedBox(width: 6),
+                    ] else
+                      const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        t['text'] as String? ?? '',
+                        style: Theme.of(context).textTheme.bodySmall,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ]),
+                );
+              }),
+              if (overflow > 0)
+                Text(
+                  '+ $overflow more…',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.outline),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ── Shared widgets ────────────────────────────────────────────────────────────
+
 class _StatusChip extends StatelessWidget {
-  final bool? ok; // null = loading
+  final bool? ok;
   final String label;
   const _StatusChip({required this.ok, required this.label});
 
@@ -227,6 +348,11 @@ class _ActionGrid extends StatelessWidget {
           onTap: () => context.go(Routes.reminders),
         ),
         _GridCard(
+          icon: Icons.history_outlined,
+          label: 'Journal History',
+          onTap: () => context.go(Routes.journalHistory),
+        ),
+        _GridCard(
           icon: Icons.bar_chart_outlined,
           label: 'Statistics',
           onTap: () => context.go(Routes.statistics),
@@ -255,7 +381,8 @@ class _GridCard extends StatelessWidget {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(icon, size: 28,
+              Icon(icon,
+                  size: 28,
                   color: Theme.of(context).colorScheme.primary),
               const SizedBox(height: 6),
               Text(label,

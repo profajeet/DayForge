@@ -16,3 +16,12 @@ final dueTopicsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async
   final items = result['items'] as List? ?? [];
   return items.map((e) => Map<String, dynamic>.from(e as Map)).toList();
 });
+
+final topicReviewsProvider =
+    FutureProvider.family<List<Map<String, dynamic>>, int>((ref, topicId) async {
+  final bridge = await ref.watch(pythonBridgeProvider.future);
+  final result = await bridge.invoke(
+      command: 'get_study_topic_reviews', data: {'topic_id': topicId});
+  final items = result['items'] as List? ?? [];
+  return items.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+});

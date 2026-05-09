@@ -7,9 +7,17 @@ class NotificationService {
   static final _plugin = FlutterLocalNotificationsPlugin();
   static bool _initialized = false;
 
-  static Future<void> initialize() async {
+  static Future<void> initialize({String? timeZoneName}) async {
     if (_initialized) return;
     tz_data.initializeTimeZones();
+
+    if (timeZoneName != null && timeZoneName.isNotEmpty) {
+      try {
+        tz.setLocalLocation(tz.getLocation(timeZoneName));
+      } catch (e) {
+        debugPrint('Timezone not found: $timeZoneName, using UTC');
+      }
+    }
 
     const android = AndroidInitializationSettings('@mipmap/ic_launcher');
     const darwin = DarwinInitializationSettings(
@@ -30,7 +38,6 @@ class NotificationService {
 
   static void _onNotificationTap(NotificationResponse response) {
     debugPrint('Notification tapped: ${response.payload}');
-    // Navigation handled externally via the app router when needed.
   }
 
   static Future<bool> requestPermissions() async {
@@ -83,6 +90,28 @@ class NotificationService {
     );
   }
 
+  // ── Period check-in notifications ─────────────────────────────────────────
+
+  static Future<void> schedulePeriodReminder({
+    required int id,
+    required String periodName,
+    required int hour,
+    required int minute,
+  }) async {
+    await _scheduleDailyAt(
+      id: 2000 + id,
+      title: 'Period check-in: $periodName',
+      body: 'Log what you accomplished during $periodName.',
+      hour: hour,
+      minute: minute,
+      payload: 'period:$periodName',
+    );
+  }
+
+  static Future<void> cancelPeriodReminder(int id) async {
+    await _plugin.cancel(2000 + id);
+  }
+
   // ── Study review notifications ────────────────────────────────────────────
 
   static Future<void> scheduleStudyReview({
@@ -95,7 +124,7 @@ class NotificationService {
       scheduledDate.year,
       scheduledDate.month,
       scheduledDate.day,
-      9, // 9 AM
+      9,
     );
     if (scheduled.isBefore(tz.TZDateTime.now(tz.local))) return;
 
@@ -137,25 +166,29 @@ class NotificationService {
     required String? startTime,
     required String? endTime,
   }) async {
-    // Cancel previous schedule for this reminder
     await cancelReminder(id);
 
     final now = tz.TZDateTime.now(tz.local);
     final intervalMs = (intervalHours * 3600 * 1000).toInt();
 
-    // Schedule up to 64 occurrences (iOS APNs limit)
-    var next = _nextOccurrence(now, intervalHours, startTime, endTime);
-    for (int i = 0; i < 64; i++) {
-      if (next == null) break;
-      const details = NotificationDetails(
-        android: AndroidNotificationDetails(
-          'reminders', 'Custom Reminders',
-          channelDescription: 'User-defined repeating reminders',
-          importance: Importance.defaultImportance,
-        ),
-        iOS: DarwinNotificationDetails(),
-        macOS: DarwinNotificationDetails(),
-      );
+    // Start from intervalHours in the future, adjusted to active window
+    var next = _adjustToWindow(
+      now.add(Duration(milliseconds: intervalMs)),
+      startTime,
+      endTime,
+    );
+
+    const details = NotificationDetails(
+      android: AndroidNotificationDetails(
+        'reminders', 'Custom Reminders',
+        channelDescription: 'User-defined repeating reminders',
+        importance: Importance.defaultImportance,
+      ),
+      iOS: DarwinNotificationDetails(),
+      macOS: DarwinNotificationDetails(),
+    );
+
+    for (int i = 0; i < 64 && next != null; i++) {
       try {
         await _plugin.zonedSchedule(
           id * 1000 + i, title, message ?? '', next, details,
@@ -173,13 +206,8 @@ class NotificationService {
           payload: 'reminder:$id',
         );
       }
-      next = next.add(Duration(milliseconds: intervalMs));
-      // Stop if we've passed end of day's active window
-      if (endTime != null) {
-        final parts = endTime.split(':');
-        final endHour = int.tryParse(parts[0]) ?? 23;
-        if (next.hour > endHour) break;
-      }
+      final candidate = next.add(Duration(milliseconds: intervalMs));
+      next = _adjustToWindow(candidate, startTime, endTime);
     }
   }
 
@@ -212,7 +240,8 @@ class NotificationService {
       android: AndroidNotificationDetails(
         'journal', 'Journal Reminders',
         channelDescription: 'Daily journal reminders',
-        importance: Importance.defaultImportance,
+        importance: Importance.high,
+        priority: Priority.high,
       ),
       iOS: DarwinNotificationDetails(),
       macOS: DarwinNotificationDetails(),
@@ -238,35 +267,46 @@ class NotificationService {
     }
   }
 
-  static tz.TZDateTime? _nextOccurrence(
-    tz.TZDateTime from,
-    double intervalHours,
+  // Adjusts candidate to fit within the active window.
+  // Returns null if no valid slot exists within the next 90 days.
+  static tz.TZDateTime? _adjustToWindow(
+    tz.TZDateTime candidate,
     String? startTime,
     String? endTime,
   ) {
-    final intervalMs = (intervalHours * 3600 * 1000).toInt();
-    var candidate = from.add(Duration(milliseconds: intervalMs));
+    if (startTime == null && endTime == null) return candidate;
 
+    int startH = 0, startM = 0, endH = 23, endM = 59;
     if (startTime != null) {
-      final parts = startTime.split(':');
-      final startHour = int.tryParse(parts[0]) ?? 0;
-      final startMin = int.tryParse(parts.length > 1 ? parts[1] : '0') ?? 0;
-      final earliest = tz.TZDateTime(
-          tz.local, candidate.year, candidate.month, candidate.day,
-          startHour, startMin);
-      if (candidate.isBefore(earliest)) candidate = earliest;
+      final p = startTime.split(':');
+      startH = int.tryParse(p[0]) ?? 0;
+      startM = int.tryParse(p.length > 1 ? p[1] : '0') ?? 0;
     }
-
     if (endTime != null) {
-      final parts = endTime.split(':');
-      final endHour = int.tryParse(parts[0]) ?? 23;
-      final endMin = int.tryParse(parts.length > 1 ? parts[1] : '59') ?? 59;
-      final latest = tz.TZDateTime(
-          tz.local, candidate.year, candidate.month, candidate.day,
-          endHour, endMin);
-      if (candidate.isAfter(latest)) return null;
+      final p = endTime.split(':');
+      endH = int.tryParse(p[0]) ?? 23;
+      endM = int.tryParse(p.length > 1 ? p[1] : '59') ?? 59;
     }
 
-    return candidate;
+    for (int dayOffset = 0; dayOffset < 90; dayOffset++) {
+      final base = dayOffset == 0 ? candidate : tz.TZDateTime(
+        tz.local,
+        candidate.year,
+        candidate.month,
+        candidate.day + dayOffset,
+        startH,
+        startM,
+      );
+
+      final windowStart = tz.TZDateTime(
+          tz.local, base.year, base.month, base.day, startH, startM);
+      final windowEnd = tz.TZDateTime(
+          tz.local, base.year, base.month, base.day, endH, endM);
+
+      if (base.isBefore(windowStart)) return windowStart;
+      if (!base.isAfter(windowEnd)) return base;
+      // Past end of window — try start of next day
+    }
+    return null;
   }
 }

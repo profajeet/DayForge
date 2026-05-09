@@ -40,7 +40,7 @@ class StudyScreen extends ConsumerWidget {
   }
 }
 
-// ── Due Today ──────────────────────────────────────────────────────────────
+// ── Due Today ─────────────────────────────────────────────────────────────────
 
 class _DueToday extends ConsumerWidget {
   const _DueToday();
@@ -93,10 +93,7 @@ class _ReviewCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(children: [
-              CircleAvatar(
-                radius: 16,
-                child: Text('R$stage'),
-              ),
+              CircleAvatar(radius: 16, child: Text('R$stage')),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -166,21 +163,15 @@ class _ReviewCard extends StatelessWidget {
     }
   }
 
-  String _actionLabel(String action) {
-    switch (action) {
-      case 'done':
-        return 'Marked as reviewed!';
-      case 'skip_today':
-        return 'Skipped for today.';
-      case 'skip_all':
-        return 'Skipped all future reviews.';
-      default:
-        return 'Done';
-    }
-  }
+  String _actionLabel(String action) => switch (action) {
+        'done' => 'Marked as reviewed!',
+        'skip_today' => 'Skipped for today.',
+        'skip_all' => 'Skipped all future reviews.',
+        _ => 'Done',
+      };
 }
 
-// ── All Topics ─────────────────────────────────────────────────────────────
+// ── All Topics ────────────────────────────────────────────────────────────────
 
 class _AllTopics extends ConsumerWidget {
   const _AllTopics();
@@ -209,18 +200,346 @@ class _AllTopics extends ConsumerWidget {
               subtitle: Text(started.isNotEmpty
                   ? 'Started ${DateFormat.yMMMd().format(DateTime.parse(started))}'
                   : ''),
-              trailing: pending > 0
-                  ? Badge(label: Text('$pending'), child: const Icon(Icons.book_outlined))
-                  : const Icon(Icons.check_circle_outline, color: Colors.green),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (pending > 0)
+                    Badge(
+                        label: Text('$pending'),
+                        child: const Icon(Icons.book_outlined))
+                  else
+                    const Icon(Icons.check_circle_outline,
+                        color: Colors.green),
+                  const SizedBox(width: 4),
+                  const Icon(Icons.chevron_right),
+                ],
+              ),
+              onTap: () => _showDetailSheet(context, ref, t),
             );
           },
         );
       },
     );
   }
+
+  void _showDetailSheet(
+      BuildContext context, WidgetRef ref, Map<String, dynamic> topic) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _TopicDetailSheet(
+        topic: topic,
+        onUpdated: () {
+          ref.invalidate(studyTopicsProvider);
+          ref.invalidate(dueTopicsProvider);
+        },
+      ),
+    );
+  }
 }
 
-// ── Add Topic Sheet ────────────────────────────────────────────────────────
+// ── Topic detail / edit sheet ─────────────────────────────────────────────────
+
+class _TopicDetailSheet extends ConsumerStatefulWidget {
+  final Map<String, dynamic> topic;
+  final VoidCallback onUpdated;
+
+  const _TopicDetailSheet({required this.topic, required this.onUpdated});
+
+  @override
+  ConsumerState<_TopicDetailSheet> createState() => _TopicDetailSheetState();
+}
+
+class _TopicDetailSheetState extends ConsumerState<_TopicDetailSheet> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _descCtrl;
+  late final TextEditingController _intervalsCtrl;
+  bool _editing = false;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(
+        text: widget.topic['name'] as String? ?? '');
+    _descCtrl = TextEditingController(
+        text: widget.topic['description'] as String? ?? '');
+    _intervalsCtrl = TextEditingController(
+        text: widget.topic['intervals_display'] as String? ?? '3,7,15');
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _descCtrl.dispose();
+    _intervalsCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final topicId = widget.topic['id'] as int;
+    final started = widget.topic['started_date'] as String? ?? '';
+    final pending = widget.topic['pending_reviews'] as int? ?? 0;
+
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.7,
+      minChildSize: 0.4,
+      maxChildSize: 0.95,
+      builder: (context, scrollCtrl) => Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: Column(
+          children: [
+            // Handle bar
+            Container(
+              margin: const EdgeInsets.only(top: 8, bottom: 4),
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.outlineVariant,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            // Title bar
+            Padding(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+              child: Row(children: [
+                Expanded(
+                  child: Text(
+                    _editing ? 'Edit Topic' : 'Topic Details',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                if (!_editing)
+                  IconButton(
+                    icon: const Icon(Icons.edit_outlined),
+                    tooltip: 'Edit',
+                    onPressed: () => setState(() => _editing = true),
+                  ),
+              ]),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: ListView(
+                controller: scrollCtrl,
+                padding: const EdgeInsets.all(20),
+                children: [
+                  if (_editing) ...[
+                    TextField(
+                      controller: _nameCtrl,
+                      decoration:
+                          const InputDecoration(labelText: 'Topic name *'),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _descCtrl,
+                      decoration: const InputDecoration(
+                          labelText: 'Description (optional)'),
+                      maxLines: 3,
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _intervalsCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Review intervals (days)',
+                        hintText: 'e.g. 3, 7, 15, 30',
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Note: changing intervals does not reschedule existing reviews.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.outline),
+                    ),
+                    const SizedBox(height: 20),
+                    Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                      TextButton(
+                        onPressed: () => setState(() => _editing = false),
+                        child: const Text('Cancel'),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        onPressed: _saving ? null : _save,
+                        child: const Text('Save Changes'),
+                      ),
+                    ]),
+                  ] else ...[
+                    _DetailRow(label: 'Name', value: _nameCtrl.text),
+                    if (_descCtrl.text.isNotEmpty)
+                      _DetailRow(
+                          label: 'Description', value: _descCtrl.text),
+                    if (started.isNotEmpty)
+                      _DetailRow(
+                        label: 'Started',
+                        value: DateFormat.yMMMd()
+                            .format(DateTime.parse(started)),
+                      ),
+                    _DetailRow(
+                        label: 'Review intervals',
+                        value: '${_intervalsCtrl.text} days'),
+                    _DetailRow(
+                        label: 'Pending reviews', value: '$pending'),
+                    const SizedBox(height: 20),
+                    Text('Review Schedule',
+                        style: Theme.of(context).textTheme.titleSmall),
+                    const SizedBox(height: 8),
+                    _ReviewSchedule(topicId: topicId),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _save() async {
+    if (_nameCtrl.text.trim().isEmpty) return;
+    setState(() => _saving = true);
+    try {
+      final intervals = _intervalsCtrl.text
+          .split(',')
+          .map((s) => int.tryParse(s.trim()))
+          .whereType<int>()
+          .toList();
+
+      final bridge = await ref.read(pythonBridgeProvider.future);
+      await bridge.invoke(command: 'update_study_topic', data: {
+        'id': widget.topic['id'],
+        'name': _nameCtrl.text.trim(),
+        'description':
+            _descCtrl.text.trim().isEmpty ? null : _descCtrl.text.trim(),
+        'custom_intervals': intervals.isEmpty ? [3, 7, 15] : intervals,
+      });
+      widget.onUpdated();
+      if (mounted) setState(() => _editing = false);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+}
+
+class _DetailRow extends StatelessWidget {
+  final String label;
+  final String value;
+  const _DetailRow({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 130,
+            child: Text(label,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.outline)),
+          ),
+          Expanded(
+              child: Text(value,
+                  style: Theme.of(context).textTheme.bodyMedium)),
+        ],
+      ),
+    );
+  }
+}
+
+class _ReviewSchedule extends ConsumerWidget {
+  final int topicId;
+  const _ReviewSchedule({required this.topicId});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final reviewsAsync = ref.watch(topicReviewsProvider(topicId));
+
+    return reviewsAsync.when(
+      loading: () => const LinearProgressIndicator(),
+      error: (e, _) => Text('Error: $e',
+          style: const TextStyle(color: Colors.red)),
+      data: (reviews) {
+        if (reviews.isEmpty) {
+          return Text('No reviews scheduled.',
+              style: Theme.of(context).textTheme.bodySmall);
+        }
+        return Column(
+          children: reviews.map((r) {
+            final status = r['status'] as String? ?? 'pending';
+            final date = r['scheduled_date'] as String? ?? '';
+            final stage = r['review_stage'] as int? ?? 1;
+            final isDone = status == 'done';
+            final isSkipped = status.startsWith('skipped');
+            return ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: CircleAvatar(
+                radius: 14,
+                backgroundColor: isDone
+                    ? Colors.green.withValues(alpha: 0.15)
+                    : isSkipped
+                        ? Colors.grey.withValues(alpha: 0.15)
+                        : Theme.of(context)
+                            .colorScheme
+                            .primaryContainer,
+                child: Text('R$stage',
+                    style: TextStyle(
+                        fontSize: 10,
+                        color: isDone
+                            ? Colors.green
+                            : isSkipped
+                                ? Colors.grey
+                                : Theme.of(context)
+                                    .colorScheme
+                                    .primary)),
+              ),
+              title: Text(date.isNotEmpty
+                  ? DateFormat.yMMMd().format(DateTime.parse(date))
+                  : '—'),
+              trailing: _statusChip(context, status),
+            );
+          }).toList(),
+        );
+      },
+    );
+  }
+
+  Widget _statusChip(BuildContext context, String status) {
+    Color color;
+    String label;
+    switch (status) {
+      case 'done':
+        color = Colors.green;
+        label = 'Done';
+        break;
+      case 'skipped_all':
+        color = Colors.grey;
+        label = 'Skipped';
+        break;
+      default:
+        color = Theme.of(context).colorScheme.primary;
+        label = 'Pending';
+    }
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(label,
+          style: TextStyle(
+              fontSize: 11, color: color, fontWeight: FontWeight.w600)),
+    );
+  }
+}
+
+// ── Add Topic Sheet ───────────────────────────────────────────────────────────
 
 class _AddTopicSheet extends ConsumerStatefulWidget {
   final VoidCallback onAdded;

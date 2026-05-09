@@ -2,6 +2,29 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../../../services/python_bridge/python_bridge.dart';
 import '../models/journal_models.dart';
 
+// ── Period definitions ────────────────────────────────────────────────────
+
+final periodDefinitionsProvider = FutureProvider<List<PeriodDefinition>>((ref) async {
+  final bridge = await ref.watch(pythonBridgeProvider.future);
+  final result = await bridge.invoke(command: 'get_period_definitions', data: {});
+  final items = result['items'] as List? ?? [];
+  return items.map((e) => PeriodDefinition.fromMap(e as Map<String, dynamic>)).toList();
+});
+
+// ── Period check-ins for a date ───────────────────────────────────────────
+
+final periodCheckinsProvider =
+    FutureProvider.family<Map<String, String>, String>((ref, date) async {
+  final bridge = await ref.watch(pythonBridgeProvider.future);
+  final result =
+      await bridge.invoke(command: 'get_period_checkins', data: {'date': date});
+  final items = result['items'] as List? ?? [];
+  return {
+    for (final item in items)
+      (item as Map)['period_name'] as String: item['what_done'] as String? ?? ''
+  };
+});
+
 // ── Habit definitions (cached, rarely change) ─────────────────────────────
 
 final habitDefinitionsProvider = FutureProvider<List<HabitDefinition>>((ref) async {

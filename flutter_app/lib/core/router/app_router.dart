@@ -3,6 +3,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../features/dashboard/screens/dashboard_screen.dart';
 import '../../features/journal/screens/journal_screen.dart';
+import '../../features/journal/screens/journal_history_screen.dart';
 import '../../features/time_tracker/screens/time_tracker_screen.dart';
 import '../../features/study/screens/study_screen.dart';
 import '../../features/statistics/screens/statistics_screen.dart';
@@ -27,6 +28,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             pageBuilder: (c, s) =>
                 const NoTransitionPage(child: JournalScreen()),
             routes: [
+              GoRoute(
+                path: 'history',
+                builder: (c, s) => const JournalHistoryScreen(),
+              ),
               GoRoute(
                 path: ':date',
                 builder: (c, s) =>

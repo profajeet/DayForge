@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
+import '../../../core/router/route_names.dart';
 import '../../../services/python_bridge/python_bridge.dart';
 import '../providers/journal_provider.dart';
 import '../widgets/morning_tab.dart';
-import '../widgets/schedule_tab.dart';
+import '../widgets/reflection_tab.dart';
 import '../widgets/todo_tab.dart';
 import '../widgets/evening_tab.dart';
 
@@ -62,7 +64,9 @@ class _JournalEditorState extends ConsumerState<_JournalEditor>
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Save failed: $e'), backgroundColor: Colors.red),
+          SnackBar(
+              content: Text('Save failed: $e'),
+              backgroundColor: Colors.red),
         );
       }
     } finally {
@@ -72,7 +76,6 @@ class _JournalEditorState extends ConsumerState<_JournalEditor>
 
   @override
   Widget build(BuildContext context) {
-    // Eagerly initialize draft (loads existing entry if any)
     final bridgeAsync = ref.watch(pythonBridgeProvider);
 
     return Scaffold(
@@ -82,11 +85,11 @@ class _JournalEditorState extends ConsumerState<_JournalEditor>
           children: [
             const Text('Daily Journal'),
             Text(
-              DateFormat('EEEE, MMM d yyyy').format(DateTime.parse(widget.date)),
-              style: Theme.of(context)
-                  .textTheme
-                  .bodySmall
-                  ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+              DateFormat('EEEE, MMM d yyyy')
+                  .format(DateTime.parse(widget.date)),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color:
+                      Theme.of(context).colorScheme.onSurfaceVariant),
             ),
           ],
         ),
@@ -94,12 +97,17 @@ class _JournalEditorState extends ConsumerState<_JournalEditor>
           controller: _tabs,
           tabs: const [
             Tab(icon: Icon(Icons.wb_sunny_outlined), text: 'Morning'),
-            Tab(icon: Icon(Icons.calendar_view_day_outlined), text: 'Schedule'),
+            Tab(icon: Icon(Icons.edit_note_outlined), text: 'Reflection'),
             Tab(icon: Icon(Icons.checklist_outlined), text: 'Todo'),
             Tab(icon: Icon(Icons.nights_stay_outlined), text: 'Evening'),
           ],
         ),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.history_outlined),
+            tooltip: 'Journal history',
+            onPressed: () => context.go(Routes.journalHistory),
+          ),
           if (_saving)
             const Padding(
               padding: EdgeInsets.all(16),
@@ -121,7 +129,6 @@ class _JournalEditorState extends ConsumerState<_JournalEditor>
         error: (e, _) => Center(child: Text('Bridge error: $e')),
         data: (_) => Consumer(
           builder: (context, ref, _) {
-            // Try to watch the draft — it throws StateError if bridge not ready
             try {
               ref.watch(journalDraftProvider(widget.date));
             } catch (_) {
@@ -131,7 +138,7 @@ class _JournalEditorState extends ConsumerState<_JournalEditor>
               controller: _tabs,
               children: [
                 MorningTab(date: widget.date),
-                ScheduleTab(date: widget.date),
+                ReflectionTab(date: widget.date),
                 TodoTab(date: widget.date),
                 EveningTab(date: widget.date),
               ],

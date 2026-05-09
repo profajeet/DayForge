@@ -5,8 +5,7 @@ import 'package:sqflite/sqflite.dart' as sqflite_native;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'python_bridge.dart';
 
-/// Mobile fallback: executes all operations in Dart using sqflite.
-/// Mirrors the Python handler logic for mobile platforms.
+/// Mobile/desktop fallback: executes all operations in Dart using sqflite.
 class DartBridge implements PythonBridge {
   Database? _db;
 
@@ -17,7 +16,6 @@ class DartBridge implements PythonBridge {
     final DatabaseFactory factory;
 
     if (Platform.isAndroid || Platform.isIOS) {
-      // Use the native sqflite factory on mobile — FFI factory causes hangs
       factory = sqflite_native.databaseFactory;
       final dbsDir = await sqflite_native.getDatabasesPath();
       dbPath = p.join(dbsDir, 'mytracker.db');
@@ -31,12 +29,10 @@ class DartBridge implements PythonBridge {
     _db = await factory.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
-        version: 1,
+        version: 3,
         onCreate: _createSchema,
+        onUpgrade: _migrateSchema,
         onOpen: (db) async {
-          // journal_mode=WAL returns a result row — use rawQuery on Android.
-          // WAL is only needed on desktop (concurrent Python process); on mobile
-          // we set it for consistency but don't require it.
           await db.rawQuery('PRAGMA journal_mode=WAL');
           await db.execute('PRAGMA foreign_keys=ON');
         },
@@ -46,7 +42,6 @@ class DartBridge implements PythonBridge {
   }
 
   Future<void> _createSchema(Database db, int version) async {
-    // Mirror of python_backend/db/schema.py DDL
     const ddl = [
       '''CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)''',
       '''CREATE TABLE IF NOT EXISTS journal_entries (
@@ -92,13 +87,50 @@ class DartBridge implements PythonBridge {
           created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)''',
       '''CREATE TABLE IF NOT EXISTS app_settings (
           key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)''',
+      '''CREATE TABLE IF NOT EXISTS period_definitions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+          start_time TEXT NOT NULL, end_time TEXT NOT NULL,
+          is_active INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)''',
+      '''CREATE TABLE IF NOT EXISTS period_checkins (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, journal_date TEXT NOT NULL,
+          period_name TEXT NOT NULL, what_done TEXT NOT NULL DEFAULT '',
+          UNIQUE(journal_date, period_name))''',
+      '''CREATE TABLE IF NOT EXISTS reflections (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          journal_date TEXT NOT NULL,
+          content TEXT NOT NULL,
+          created_at INTEGER NOT NULL)''',
     ];
 
     for (final sql in ddl) {
       await db.execute(sql);
     }
 
-    // Seed habits
+    await _seedData(db);
+  }
+
+  Future<void> _migrateSchema(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      await db.execute('''CREATE TABLE IF NOT EXISTS period_definitions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+          start_time TEXT NOT NULL, end_time TEXT NOT NULL,
+          is_active INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)''');
+      await db.execute('''CREATE TABLE IF NOT EXISTS period_checkins (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, journal_date TEXT NOT NULL,
+          period_name TEXT NOT NULL, what_done TEXT NOT NULL DEFAULT '',
+          UNIQUE(journal_date, period_name))''');
+      await _seedPeriodDefinitions(db);
+    }
+    if (oldVersion < 3) {
+      await db.execute('''CREATE TABLE IF NOT EXISTS reflections (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          journal_date TEXT NOT NULL,
+          content TEXT NOT NULL,
+          created_at INTEGER NOT NULL)''');
+    }
+  }
+
+  Future<void> _seedData(Database db) async {
     const habits = [
       {'key': 'exercise', 'label': 'Exercise/Yoga', 'sort_order': 0},
       {'key': 'meditation', 'label': 'Meditation', 'sort_order': 1},
@@ -112,6 +144,19 @@ class DartBridge implements PythonBridge {
       await db.insert('habit_definitions', h,
           conflictAlgorithm: ConflictAlgorithm.ignore);
     }
+    await _seedPeriodDefinitions(db);
+  }
+
+  Future<void> _seedPeriodDefinitions(Database db) async {
+    const periods = [
+      {'name': 'Morning', 'start_time': '06:00', 'end_time': '12:00', 'sort_order': 0},
+      {'name': 'Afternoon', 'start_time': '12:00', 'end_time': '17:00', 'sort_order': 1},
+      {'name': 'Evening', 'start_time': '17:00', 'end_time': '21:00', 'sort_order': 2},
+    ];
+    for (final period in periods) {
+      await db.insert('period_definitions', period,
+          conflictAlgorithm: ConflictAlgorithm.ignore);
+    }
   }
 
   @override
@@ -123,7 +168,7 @@ class DartBridge implements PythonBridge {
     final db = await _getDb();
     switch (command) {
       case 'init_db':
-        return {'schema_version': 1};
+        return {'schema_version': 2};
       case 'get_habit_definitions':
         return _getHabitDefs(db);
       case 'get_habit_completions':
@@ -144,12 +189,16 @@ class DartBridge implements PythonBridge {
         return _deleteReminder(db, data);
       case 'add_study_topic':
         return _addStudyTopic(db, data);
+      case 'update_study_topic':
+        return _updateStudyTopic(db, data);
       case 'mark_review':
         return _markReview(db, data);
       case 'list_study_topics':
         return _listStudyTopics(db);
       case 'get_due_topics':
         return _getDueTopics(db, data);
+      case 'get_study_topic_reviews':
+        return _getStudyTopicReviews(db, data);
       case 'get_time_entries':
         return _getTimeEntries(db, data);
       case 'start_time_entry':
@@ -160,15 +209,36 @@ class DartBridge implements PythonBridge {
         return _saveManualEntry(db, data);
       case 'delete_time_entry':
         return _deleteTimeEntry(db, data);
+      case 'get_period_definitions':
+        return _getPeriodDefinitions(db);
+      case 'save_period_definition':
+        return _savePeriodDefinition(db, data);
+      case 'delete_period_definition':
+        return _deletePeriodDefinition(db, data);
+      case 'get_period_checkins':
+        return _getPeriodCheckins(db, data);
+      case 'save_period_checkin':
+        return _savePeriodCheckin(db, data);
+      case 'get_todos_for_date':
+        return _getTodosForDate(db, data);
+      case 'get_reflections':
+        return _getReflections(db, data);
+      case 'add_reflection':
+        return _addReflection(db, data);
+      case 'delete_reflection':
+        return _deleteReflection(db, data);
+      case 'export_journals':
+        return _exportJournals(db);
       case 'get_stats':
-        // Stats are read-heavy SQL — return empty on mobile for now
         return {};
       case 'export_data':
-        throw UnsupportedError('Export is not supported on mobile yet.');
+        throw UnsupportedError('Use export_journals command instead.');
       default:
         throw ArgumentError('Unknown command: $command');
     }
   }
+
+  // ── Habits ────────────────────────────────────────────────────────────────
 
   Future<Map<String, dynamic>> _getHabitDefs(Database db) async {
     final rows = await db.query('habit_definitions',
@@ -193,29 +263,32 @@ class DartBridge implements PythonBridge {
     return {'ok': true};
   }
 
+  // ── Journal ───────────────────────────────────────────────────────────────
+
   Future<Map<String, dynamic>> _getJournalList(
       Database db, Map<String, dynamic> data) async {
     final year = data['year'];
     final month = data['month'];
     List<Map<String, dynamic>> rows;
     if (year != null && month != null) {
-      final pattern =
-          "$year-${month.toString().padLeft(2, '0')}-%";
+      final pattern = "$year-${month.toString().padLeft(2, '0')}-%";
       rows = await db.query('journal_entries',
-          columns: ['entry_date', 'eod_filled'],
+          columns: ['entry_date', 'eod_filled', 'wins', 'energy_level'],
           where: 'entry_date LIKE ?',
           whereArgs: [pattern],
           orderBy: 'entry_date DESC');
     } else {
       rows = await db.query('journal_entries',
-          columns: ['entry_date', 'eod_filled'],
-          orderBy: 'entry_date DESC',
-          limit: 60);
+          columns: ['entry_date', 'eod_filled', 'wins', 'energy_level'],
+          orderBy: 'entry_date DESC');
     }
     return {
-      'items': rows
-          .map((r) => {'entry_date': r['entry_date'], 'has_eod': r['eod_filled'] == 1})
-          .toList()
+      'items': rows.map((r) => {
+        'entry_date': r['entry_date'],
+        'has_eod': r['eod_filled'] == 1,
+        'wins': r['wins'],
+        'energy_level': r['energy_level'],
+      }).toList()
     };
   }
 
@@ -267,11 +340,12 @@ class DartBridge implements PythonBridge {
 
     await db.delete('todo_items',
         where: 'journal_date=?', whereArgs: [entryDate]);
-    for (int i = 0; i < (data['todo_items'] as List? ?? []).length; i++) {
-      final item = (data['todo_items'] as List)[i] as Map<String, dynamic>;
+    final todoList = data['todo_items'] as List? ?? [];
+    for (int i = 0; i < todoList.length; i++) {
+      final item = todoList[i] as Map<String, dynamic>;
       await db.insert('todo_items', {
         'journal_date': entryDate,
-        'priority': item['priority'] ?? 'p3',
+        'priority': item['priority'] ?? 'none',
         'text': item['text'],
         'is_done': item['is_done'] == true ? 1 : 0,
         'sort_order': i,
@@ -280,9 +354,53 @@ class DartBridge implements PythonBridge {
     return {'entry_date': entryDate};
   }
 
+  // ── Todos for dashboard ───────────────────────────────────────────────────
+
+  Future<Map<String, dynamic>> _getTodosForDate(
+      Database db, Map<String, dynamic> data) async {
+    final date = data['date'] as String?
+        ?? DateTime.now().toIso8601String().substring(0, 10);
+    final rows = await db.query('todo_items',
+        where: 'journal_date=?',
+        whereArgs: [date],
+        orderBy: 'sort_order');
+    return {'items': rows};
+  }
+
+  // ── Reflections ───────────────────────────────────────────────────────────
+
+  Future<Map<String, dynamic>> _getReflections(
+      Database db, Map<String, dynamic> data) async {
+    final date = data['date'] as String?
+        ?? DateTime.now().toIso8601String().substring(0, 10);
+    final rows = await db.query('reflections',
+        where: 'journal_date=?',
+        whereArgs: [date],
+        orderBy: 'created_at ASC');
+    return {'items': rows};
+  }
+
+  Future<Map<String, dynamic>> _addReflection(
+      Database db, Map<String, dynamic> data) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final id = await db.insert('reflections', {
+      'journal_date': data['journal_date'],
+      'content': data['content'],
+      'created_at': now,
+    });
+    return {'id': id, 'created_at': now};
+  }
+
+  Future<Map<String, dynamic>> _deleteReflection(
+      Database db, Map<String, dynamic> data) async {
+    await db.delete('reflections', where: 'id=?', whereArgs: [data['id']]);
+    return {'ok': true};
+  }
+
+  // ── Reminders ─────────────────────────────────────────────────────────────
+
   Future<Map<String, dynamic>> _listReminders(Database db) async {
-    final rows =
-        await db.query('reminders', orderBy: 'created_at DESC');
+    final rows = await db.query('reminders', orderBy: 'created_at DESC');
     return {'items': rows};
   }
 
@@ -326,16 +444,32 @@ class DartBridge implements PythonBridge {
     return {'ok': true};
   }
 
+  // ── Study topics ──────────────────────────────────────────────────────────
+
   Future<Map<String, dynamic>> _listStudyTopics(Database db) async {
     final rows = await db.query('study_topics',
         where: 'is_active=1', orderBy: 'created_at DESC');
-    return {'items': rows};
+    // Enrich with pending review count
+    final enriched = <Map<String, dynamic>>[];
+    for (final t in rows) {
+      final topicId = t['id'] as int;
+      final pending = await db.rawQuery(
+          'SELECT COUNT(*) as cnt FROM topic_reviews WHERE topic_id=? AND status=\'pending\'',
+          [topicId]);
+      final intervals = t['custom_intervals'] as String? ?? '3,7,15';
+      enriched.add({
+        ...t,
+        'pending_reviews': (pending.first['cnt'] as int? ?? 0),
+        'intervals_display': intervals,
+      });
+    }
+    return {'items': enriched};
   }
 
   Future<Map<String, dynamic>> _getDueTopics(
       Database db, Map<String, dynamic> data) async {
-    final date =
-        data['date'] as String? ?? DateTime.now().toIso8601String().substring(0, 10);
+    final date = data['date'] as String?
+        ?? DateTime.now().toIso8601String().substring(0, 10);
     final rows = await db.rawQuery('''
       SELECT tr.id as review_id, tr.topic_id, tr.scheduled_date,
              tr.review_stage, st.name, st.description
@@ -346,6 +480,198 @@ class DartBridge implements PythonBridge {
     ''', [date]);
     return {'items': rows};
   }
+
+  Future<Map<String, dynamic>> _getStudyTopicReviews(
+      Database db, Map<String, dynamic> data) async {
+    final topicId = data['topic_id'] as int;
+    final rows = await db.query('topic_reviews',
+        where: 'topic_id=?',
+        whereArgs: [topicId],
+        orderBy: 'scheduled_date');
+    return {'items': rows};
+  }
+
+  Future<Map<String, dynamic>> _addStudyTopic(
+      Database db, Map<String, dynamic> data) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final today = DateTime.now();
+    final todayStr =
+        '${today.year}-${today.month.toString().padLeft(2, '0')}-${today.day.toString().padLeft(2, '0')}';
+
+    final intervals = (data['custom_intervals'] as List?)
+            ?.map((e) => e as int)
+            .toList() ??
+        [3, 7, 15];
+
+    final topicId = await db.insert('study_topics', {
+      'name': data['name'],
+      'description': data['description'],
+      'started_date': todayStr,
+      'is_active': 1,
+      'custom_intervals': intervals.join(','),
+      'created_at': now,
+    });
+
+    final reviewDates = <String>[];
+    for (int i = 0; i < intervals.length; i++) {
+      final reviewDate = today.add(Duration(days: intervals[i]));
+      final dateStr =
+          '${reviewDate.year}-${reviewDate.month.toString().padLeft(2, '0')}-${reviewDate.day.toString().padLeft(2, '0')}';
+      reviewDates.add(dateStr);
+      await db.insert('topic_reviews', {
+        'topic_id': topicId,
+        'scheduled_date': dateStr,
+        'review_stage': i + 1,
+        'status': 'pending',
+      });
+    }
+    return {'id': topicId, 'review_dates': reviewDates};
+  }
+
+  Future<Map<String, dynamic>> _updateStudyTopic(
+      Database db, Map<String, dynamic> data) async {
+    final id = data['id'] as int;
+    final updates = <String, dynamic>{};
+    if (data.containsKey('name')) updates['name'] = data['name'];
+    if (data.containsKey('description')) updates['description'] = data['description'];
+    if (data.containsKey('custom_intervals')) {
+      final intervals = data['custom_intervals'];
+      if (intervals is List) {
+        updates['custom_intervals'] = intervals.join(',');
+      } else {
+        updates['custom_intervals'] = intervals.toString();
+      }
+    }
+    if (updates.isNotEmpty) {
+      await db.update('study_topics', updates, where: 'id=?', whereArgs: [id]);
+    }
+    return {'ok': true};
+  }
+
+  Future<Map<String, dynamic>> _markReview(
+      Database db, Map<String, dynamic> data) async {
+    final reviewId = data['review_id'] as int;
+    final action = data['action'] as String;
+    final now = DateTime.now().millisecondsSinceEpoch;
+
+    switch (action) {
+      case 'done':
+        await db.update(
+          'topic_reviews',
+          {'status': 'done', 'completed_at': now},
+          where: 'id=?',
+          whereArgs: [reviewId],
+        );
+        return {'ok': true};
+
+      case 'skip_today':
+        final rows = await db.query('topic_reviews',
+            where: 'id=?', whereArgs: [reviewId]);
+        if (rows.isEmpty) return {'ok': false};
+        final current = DateTime.parse(rows.first['scheduled_date'] as String);
+        final next = current.add(const Duration(days: 1));
+        final nextStr =
+            '${next.year}-${next.month.toString().padLeft(2, '0')}-${next.day.toString().padLeft(2, '0')}';
+        await db.update(
+          'topic_reviews',
+          {'scheduled_date': nextStr},
+          where: 'id=?',
+          whereArgs: [reviewId],
+        );
+        return {'next_review_date': nextStr};
+
+      case 'skip_all':
+        final rows = await db.query('topic_reviews',
+            where: 'id=?', whereArgs: [reviewId]);
+        if (rows.isEmpty) return {'ok': false};
+        final topicId = rows.first['topic_id'] as int;
+        await db.update(
+          'topic_reviews',
+          {'status': 'skipped_all'},
+          where: 'topic_id=? AND status=?',
+          whereArgs: [topicId, 'pending'],
+        );
+        await db.update(
+          'study_topics',
+          {'is_active': 0},
+          where: 'id=?',
+          whereArgs: [topicId],
+        );
+        return {'ok': true};
+
+      default:
+        throw ArgumentError('Unknown mark_review action: $action');
+    }
+  }
+
+  // ── Period definitions + check-ins ────────────────────────────────────────
+
+  Future<Map<String, dynamic>> _getPeriodDefinitions(Database db) async {
+    final rows = await db.query('period_definitions',
+        where: 'is_active=1', orderBy: 'sort_order, start_time');
+    return {'items': rows};
+  }
+
+  Future<Map<String, dynamic>> _savePeriodDefinition(
+      Database db, Map<String, dynamic> data) async {
+    final id = data['id'] as int?;
+    if (id != null && id > 0) {
+      await db.update(
+          'period_definitions',
+          {
+            'name': data['name'],
+            'start_time': data['start_time'],
+            'end_time': data['end_time'],
+            'is_active': (data['is_active'] as int?) ?? 1,
+          },
+          where: 'id=?',
+          whereArgs: [id]);
+      return {'id': id};
+    } else {
+      final maxOrder = await db.rawQuery(
+          'SELECT COALESCE(MAX(sort_order), -1) as m FROM period_definitions');
+      final nextOrder = ((maxOrder.first['m'] as int?) ?? -1) + 1;
+      final newId = await db.insert('period_definitions', {
+        'name': data['name'],
+        'start_time': data['start_time'],
+        'end_time': data['end_time'],
+        'is_active': 1,
+        'sort_order': nextOrder,
+      });
+      return {'id': newId};
+    }
+  }
+
+  Future<Map<String, dynamic>> _deletePeriodDefinition(
+      Database db, Map<String, dynamic> data) async {
+    await db.delete('period_definitions',
+        where: 'id=?', whereArgs: [data['id']]);
+    return {'ok': true};
+  }
+
+  Future<Map<String, dynamic>> _getPeriodCheckins(
+      Database db, Map<String, dynamic> data) async {
+    final date = data['date'] as String?
+        ?? DateTime.now().toIso8601String().substring(0, 10);
+    final rows = await db.query('period_checkins',
+        where: 'journal_date=?', whereArgs: [date]);
+    return {'items': rows};
+  }
+
+  Future<Map<String, dynamic>> _savePeriodCheckin(
+      Database db, Map<String, dynamic> data) async {
+    final date = data['journal_date'] as String;
+    final periodName = data['period_name'] as String;
+    final whatDone = data['what_done'] as String? ?? '';
+    await db.rawInsert('''
+      INSERT INTO period_checkins(journal_date, period_name, what_done)
+      VALUES(?,?,?)
+      ON CONFLICT(journal_date, period_name) DO UPDATE SET what_done=excluded.what_done
+    ''', [date, periodName, whatDone]);
+    return {'ok': true};
+  }
+
+  // ── Time entries ──────────────────────────────────────────────────────────
 
   Future<Map<String, dynamic>> _getTimeEntries(
       Database db, Map<String, dynamic> data) async {
@@ -423,102 +749,32 @@ class DartBridge implements PythonBridge {
 
   Future<Map<String, dynamic>> _deleteTimeEntry(
       Database db, Map<String, dynamic> data) async {
-    await db.delete('time_entries',
-        where: 'id=?', whereArgs: [data['id']]);
+    await db.delete('time_entries', where: 'id=?', whereArgs: [data['id']]);
     return {'ok': true};
   }
 
-  Future<Map<String, dynamic>> _addStudyTopic(
-      Database db, Map<String, dynamic> data) async {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final today = DateTime.now();
-    final todayStr =
-        '${today.year}-${today.month.toString().padLeft(2, '0')}-${today.day.toString().padLeft(2, '0')}';
+  // ── Export journals ───────────────────────────────────────────────────────
 
-    final intervals = (data['custom_intervals'] as List?)
-            ?.map((e) => e as int)
-            .toList() ??
-        [3, 7, 15];
+  Future<Map<String, dynamic>> _exportJournals(Database db) async {
+    final entries = await db.query('journal_entries', orderBy: 'entry_date ASC');
+    final result = <Map<String, dynamic>>[];
 
-    final topicId = await db.insert('study_topics', {
-      'name': data['name'],
-      'description': data['description'],
-      'started_date': todayStr,
-      'is_active': 1,
-      'custom_intervals': intervals.join(','),
-      'created_at': now,
-    });
+    for (final entry in entries) {
+      final date = entry['entry_date'] as String;
+      final todos = await db.query('todo_items',
+          where: 'journal_date=?', whereArgs: [date], orderBy: 'sort_order');
+      final habits = await db.query('habit_completions',
+          where: 'completion_date=?', whereArgs: [date]);
+      final checkins = await db.query('period_checkins',
+          where: 'journal_date=?', whereArgs: [date]);
 
-    final reviewDates = <String>[];
-    for (int i = 0; i < intervals.length; i++) {
-      final reviewDate = today.add(Duration(days: intervals[i]));
-      final dateStr =
-          '${reviewDate.year}-${reviewDate.month.toString().padLeft(2, '0')}-${reviewDate.day.toString().padLeft(2, '0')}';
-      reviewDates.add(dateStr);
-      await db.insert('topic_reviews', {
-        'topic_id': topicId,
-        'scheduled_date': dateStr,
-        'review_stage': i + 1,
-        'status': 'pending',
+      result.add({
+        ...entry,
+        'todo_items': todos,
+        'habit_completions': habits,
+        'period_checkins': checkins,
       });
     }
-
-    return {'id': topicId, 'review_dates': reviewDates};
-  }
-
-  Future<Map<String, dynamic>> _markReview(
-      Database db, Map<String, dynamic> data) async {
-    final reviewId = data['review_id'] as int;
-    final action = data['action'] as String; // 'done' | 'skip_today' | 'skip_all'
-    final now = DateTime.now().millisecondsSinceEpoch;
-
-    switch (action) {
-      case 'done':
-        await db.update(
-          'topic_reviews',
-          {'status': 'done', 'completed_at': now},
-          where: 'id=?',
-          whereArgs: [reviewId],
-        );
-        return {'ok': true};
-
-      case 'skip_today':
-        final rows = await db.query('topic_reviews',
-            where: 'id=?', whereArgs: [reviewId]);
-        if (rows.isEmpty) return {'ok': false};
-        final current = DateTime.parse(rows.first['scheduled_date'] as String);
-        final next = current.add(const Duration(days: 1));
-        final nextStr =
-            '${next.year}-${next.month.toString().padLeft(2, '0')}-${next.day.toString().padLeft(2, '0')}';
-        await db.update(
-          'topic_reviews',
-          {'scheduled_date': nextStr},
-          where: 'id=?',
-          whereArgs: [reviewId],
-        );
-        return {'next_review_date': nextStr};
-
-      case 'skip_all':
-        final rows = await db.query('topic_reviews',
-            where: 'id=?', whereArgs: [reviewId]);
-        if (rows.isEmpty) return {'ok': false};
-        final topicId = rows.first['topic_id'] as int;
-        await db.update(
-          'topic_reviews',
-          {'status': 'skipped_all'},
-          where: 'topic_id=? AND status=?',
-          whereArgs: [topicId, 'pending'],
-        );
-        await db.update(
-          'study_topics',
-          {'is_active': 0},
-          where: 'id=?',
-          whereArgs: [topicId],
-        );
-        return {'ok': true};
-
-      default:
-        throw ArgumentError('Unknown mark_review action: $action');
-    }
+    return {'items': result};
   }
 }

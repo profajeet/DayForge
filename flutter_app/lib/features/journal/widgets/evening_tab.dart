@@ -33,13 +33,37 @@ class EveningTab extends ConsumerWidget {
             hintText: 'Start writing…',
             border: OutlineInputBorder(),
           ),
-          maxLines: 10,
+          maxLines: 8,
           controller: TextEditingController(text: draft.captureNotes)
             ..selection =
                 TextSelection.collapsed(offset: draft.captureNotes.length),
           onChanged: notifier.setCaptureNotes,
         ),
-        const SizedBox(height: 28),
+        const SizedBox(height: 24),
+
+        // Next Day Planning
+        Text('Next Day Planning',
+            style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 4),
+        Text(
+            'Plan your most important tasks and intentions for tomorrow.',
+            style: Theme.of(context)
+                .textTheme
+                .bodySmall
+                ?.copyWith(color: Theme.of(context).colorScheme.outline)),
+        const SizedBox(height: 8),
+        TextField(
+          decoration: const InputDecoration(
+            hintText: 'What are the top priorities for tomorrow?',
+            border: OutlineInputBorder(),
+          ),
+          maxLines: 4,
+          controller: TextEditingController(text: draft.tomorrowPlan)
+            ..selection =
+                TextSelection.collapsed(offset: draft.tomorrowPlan.length),
+          onChanged: notifier.setTomorrowPlan,
+        ),
+        const SizedBox(height: 24),
 
         // EOD review — gated after 5 PM
         Text('End-of-Day Review',
@@ -50,9 +74,7 @@ class EveningTab extends ConsumerWidget {
             padding:
                 const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
-              color: Theme.of(context)
-                  .colorScheme
-                  .surfaceContainerHighest,
+              color: Theme.of(context).colorScheme.surfaceContainerHighest,
               borderRadius: BorderRadius.circular(8),
             ),
             child: Row(children: [
@@ -97,9 +119,7 @@ class EveningTab extends ConsumerWidget {
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
             border: Border.all(
-                color: Theme.of(context)
-                    .colorScheme
-                    .outlineVariant),
+                color: Theme.of(context).colorScheme.outlineVariant),
             borderRadius: BorderRadius.circular(8),
           ),
           child: Text(
