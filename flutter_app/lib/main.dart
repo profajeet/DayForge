@@ -1,39 +1,32 @@
-import 'package:firebase_core/firebase_core.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
-import 'core/router/app_router.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/theme_provider.dart';
-import 'firebase_options.dart';
+import 'core/router/app_router.dart';
 import 'services/notification/notification_service.dart';
 import 'services/python_bridge/python_bridge.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  // Get device timezone before initializing notifications so alarms fire at
+  // the correct local time.
+  String? timeZoneName;
+  try {
+    final tzInfo = await FlutterTimezone.getLocalTimezone();
+    timeZoneName = tzInfo.identifier;
+  } catch (_) {}
 
-  if (!kIsWeb) {
-    String? timeZoneName;
-    try {
-      final tzInfo = await FlutterTimezone.getLocalTimezone();
-      timeZoneName = tzInfo.identifier;
-    } catch (_) {}
-    await NotificationService.initialize(timeZoneName: timeZoneName);
-  }
-
+  await NotificationService.initialize(timeZoneName: timeZoneName);
   runApp(const ProviderScope(child: MyTrackerApp()));
 
-  if (!kIsWeb) {
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await NotificationService.requestPermissions();
-      await NotificationService.scheduleMorningJournalReminder();
-      await NotificationService.scheduleEveningJournalReminder();
-    });
-  }
+  WidgetsBinding.instance.addPostFrameCallback((_) async {
+    await NotificationService.requestPermissions();
+    await NotificationService.scheduleMorningJournalReminder();
+    await NotificationService.scheduleEveningJournalReminder();
+  });
 }
 
 class MyTrackerApp extends ConsumerWidget {

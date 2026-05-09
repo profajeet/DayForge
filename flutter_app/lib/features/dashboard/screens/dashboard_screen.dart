@@ -8,7 +8,6 @@ import '../../../features/study/providers/study_provider.dart';
 import '../../../features/time_tracker/providers/timer_provider.dart';
 import '../../../services/notification/notification_service.dart';
 import '../../../services/python_bridge/python_bridge.dart';
-import '../../../services/sync_service.dart';
 
 // Provider that loads today's todo items directly from the DB
 final _todayTodosProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
@@ -502,8 +501,19 @@ class _SettingsSheet extends ConsumerWidget {
                 ref.read(appThemeModeProvider.notifier).toggle(),
           ),
           const Divider(),
-          const _SyncSection(),
-          const Divider(),
+          ListTile(
+            leading: const Icon(Icons.cloud_upload_outlined),
+            title: const Text('Google Drive Sync'),
+            subtitle: const Text('Back up your data to Drive'),
+            onTap: () {
+              Navigator.pop(context);
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                    content: Text(
+                        'Sign in with Google from the sync screen (coming soon)')),
+              );
+            },
+          ),
           ListTile(
             leading: const Icon(Icons.notifications_outlined),
             title: const Text('Notification Permissions'),
@@ -519,215 +529,5 @@ class _SettingsSheet extends ConsumerWidget {
         ],
       ),
     );
-  }
-}
-
-// ── Sync Section ──────────────────────────────────────────────────────────────
-
-class _SyncSection extends ConsumerStatefulWidget {
-  const _SyncSection();
-
-  @override
-  ConsumerState<_SyncSection> createState() => _SyncSectionState();
-}
-
-class _SyncSectionState extends ConsumerState<_SyncSection> {
-  bool _loading = false;
-
-  SyncService get _sync => ref.read(syncServiceProvider);
-
-  @override
-  void initState() {
-    super.initState();
-    _sync.tryRestoreSession();
-    setState(() {}); // refresh sign-in state after session check
-  }
-
-  Future<void> _signIn() async {
-    setState(() => _loading = true);
-    try {
-      final ok = await _sync.signIn();
-      if (!ok && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Sign-in cancelled')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  Future<void> _backup() async {
-    setState(() => _loading = true);
-    try {
-      final time = await _sync.pushToCloud();
-      ref.invalidate(lastSyncTimeProvider);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-                'Backed up at ${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}'),
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Backup failed: $e'), backgroundColor: Colors.red),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  Future<void> _restore() async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Restore from Cloud?'),
-        content: const Text(
-            'This replaces your current local data with the cloud backup. '
-            'A local .bak file will be kept. Continue?'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel')),
-          FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Restore')),
-        ],
-      ),
-    );
-    if (confirm != true) return;
-
-    setState(() => _loading = true);
-    try {
-      await _sync.pullFromCloud();
-      // Reopen bridge with the restored DB
-      ref.invalidate(pythonBridgeProvider);
-      ref.invalidate(lastSyncTimeProvider);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Data restored — reloading…')),
-        );
-        Navigator.pop(context); // close settings sheet
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Restore failed: $e'), backgroundColor: Colors.red),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final isSignedIn = _sync.isSignedIn;
-    final lastSyncAsync = ref.watch(lastSyncTimeProvider);
-
-    if (!isSignedIn) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(children: [
-            const Icon(Icons.cloud_outlined, size: 20),
-            const SizedBox(width: 10),
-            Text('Cloud Sync',
-                style: Theme.of(context).textTheme.titleSmall),
-          ]),
-          const SizedBox(height: 4),
-          Text('Sign in to sync your data across devices.',
-              style: Theme.of(context)
-                  .textTheme
-                  .bodySmall
-                  ?.copyWith(color: Theme.of(context).colorScheme.outline)),
-          const SizedBox(height: 10),
-          OutlinedButton.icon(
-            icon: _loading
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.login),
-            label: const Text('Sign in with Google'),
-            onPressed: _loading ? null : _signIn,
-          ),
-        ],
-      );
-    }
-
-    final email = _sync.currentUser?.email ?? '';
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(children: [
-          const Icon(Icons.cloud_done_outlined, size: 20,
-              color: Colors.green),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(email,
-                style: Theme.of(context).textTheme.bodyMedium,
-                overflow: TextOverflow.ellipsis),
-          ),
-        ]),
-        const SizedBox(height: 4),
-        lastSyncAsync.when(
-          data: (t) => Text(
-            t == null
-                ? 'Never synced'
-                : 'Last synced: ${_timeAgo(t)}',
-            style: Theme.of(context)
-                .textTheme
-                .bodySmall
-                ?.copyWith(color: Theme.of(context).colorScheme.outline),
-          ),
-          loading: () => const SizedBox.shrink(),
-          error: (_, __) => const SizedBox.shrink(),
-        ),
-        const SizedBox(height: 10),
-        Row(children: [
-          FilledButton.tonal(
-            onPressed: _loading ? null : _backup,
-            child: _loading
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2))
-                : const Text('Back Up Now'),
-          ),
-          const SizedBox(width: 8),
-          OutlinedButton(
-            onPressed: _loading ? null : _restore,
-            child: const Text('Restore'),
-          ),
-        ]),
-        const SizedBox(height: 4),
-        TextButton(
-          onPressed: () async {
-            await _sync.signOut();
-            if (mounted) setState(() {});
-          },
-          style: TextButton.styleFrom(
-              padding: EdgeInsets.zero,
-              visualDensity: VisualDensity.compact),
-          child: Text('Sign out',
-              style: TextStyle(
-                  color: Theme.of(context).colorScheme.outline,
-                  fontSize: 12)),
-        ),
-      ],
-    );
-  }
-
-  String _timeAgo(DateTime t) {
-    final diff = DateTime.now().difference(t);
-    if (diff.inMinutes < 1) return 'just now';
-    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
-    if (diff.inHours < 24) return '${diff.inHours}h ago';
-    return '${diff.inDays}d ago';
   }
 }
